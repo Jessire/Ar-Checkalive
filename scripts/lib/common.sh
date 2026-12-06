@@ -17,7 +17,7 @@ normalize_base_url() {
 
 normalize_claude_base_url() {
   local value
-  value="$(normalize_base_url "${1:-$DEFAULT_BASE_URL}")"
+  value="$(normalize_base_url "${1:-$DEFAULT_BASE_URL}")" || return
   if [[ "$value" == */v1 ]]; then value="${value%/v1}"; fi
   while [[ "$value" == */ ]]; do value="${value%/}"; done
   printf '%s\n' "$value"
