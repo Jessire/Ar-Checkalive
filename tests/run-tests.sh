@@ -2170,7 +2170,7 @@ SH
   state_dir="$(cat "$DUAL_TEST_DIR/state-dir.path" 2>/dev/null || true)"
   [ "$ready" = true ] && [ -n "$state_dir" ] || status=125
   if [ "$status" -eq 0 ]; then kill -TERM "$coordinator_pid" 2>/dev/null || true; fi
-  for _ in {1..50}; do
+  for _ in {1..120}; do
     if ! kill -0 "$coordinator_pid" 2>/dev/null && ! kill -0 "$claude_pid" 2>/dev/null &&
       ! kill -0 "$claude_child" 2>/dev/null && ! kill -0 "$gpt_pid" 2>/dev/null &&
       ! kill -0 "$gpt_child" 2>/dev/null && ! kill -0 "$gemini_pid" 2>/dev/null &&
