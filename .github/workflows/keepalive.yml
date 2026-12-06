@@ -76,7 +76,7 @@ jobs:
       ANYROUTER_BASE_URL: ${{ inputs.base_url || 'https://anyrouter.top/v1' }}
       ANYROUTER_CLAUDE_MODEL: ${{ vars.ANYROUTER_CLAUDE_MODEL }}
       ANYROUTER_GPT_MODEL: ${{ vars.ANYROUTER_GPT_MODEL }}
-      KEEPALIVE_SEC: ${{ vars.ANYROUTER_KEEPALIVE_SEC }}
+      KEEPALIVE_SEC: ${{ vars.ANYROUTER_KEEPALIVE_SEC || '2' }}
       CLAUDE_PHASE: ${{ inputs.claude_phase }}
       GPT_PHASE: ${{ inputs.gpt_phase }}
       CLAUDE_MODEL: ${{ inputs.claude_model }}
@@ -142,6 +142,8 @@ jobs:
           GITHUB_RUN_ID: ${{ github.run_id }}
           GITHUB_SERVER_URL: ${{ github.server_url }}
           MAX_DURATION_SEC: 17400
+      PROBE_MIN_SEC: ${{ vars.ANYROUTER_PROBE_MIN_SEC || '2' }}
+      PROBE_MAX_SEC: ${{ vars.ANYROUTER_PROBE_MAX_SEC || '2' }}
           CHAIN_STARTED_EPOCH: ${{ steps.stop-check.outputs.chain_started_epoch }}
           CHAIN_ID: ${{ steps.stop-check.outputs.chain_id }}
         run: |
