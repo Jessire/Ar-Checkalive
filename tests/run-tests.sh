@@ -56,6 +56,15 @@ test_normalize_claude_base_url() {
   assert_eq "https://anyrouter.top" "$(normalize_claude_base_url 'https://anyrouter.top/v1///')"
 }
 
+test_normalize_gemini_base_url() {
+  with_common || return
+  local input
+  for input in 'https://anyrouter.top' 'https://anyrouter.top/v1/' 'https://anyrouter.top/v1beta///'; do
+    assert_eq 'https://anyrouter.top/v1beta' "$(normalize_gemini_base_url "$input")" || return
+  done
+  ! normalize_gemini_base_url 'https://example.com/v1beta' >/dev/null 2>&1
+}
+
 test_base_url_allowlist_and_canonicalization() {
   with_common || return
   local input output status
@@ -294,6 +303,7 @@ test_notify_skips_channels_without_configuration() {
 run_common_tests() {
   run_case "normalize_base_url strips trailing slashes" test_normalize_base_url
   run_case "normalize_claude_base_url removes one trailing v1" test_normalize_claude_base_url
+  run_case "Gemini base URL resolves to Anyrouter v1beta" test_normalize_gemini_base_url
   run_case "base URLs are canonicalized to the single approved Anyrouter endpoint" test_base_url_allowlist_and_canonicalization
   run_case "load_single_token uses the first non-empty line" test_load_single_token
   run_case "random_between stays inside inclusive bounds" test_random_between
@@ -1091,7 +1101,7 @@ test_gemini_adapter_success_and_secrets() {
   setup_adapter_fixture || return
   write_fake_gemini_curl
   export GEMINI_TEST_DIR="$ADAPTER_TEST_DIR" GEMINI_HTTP_CODE=200 GEMINI_CURL_EXIT=0
-  export GEMINI_RESPONSE='{"choices":[{"message":{"content":"OK"}}]}'
+  export GEMINI_RESPONSE='{"candidates":[{"content":{"role":"model","parts":[{"text":"OK"}]},"finishReason":"STOP"}]}'
   local output status
   output="$(PATH="$ADAPTER_TEST_DIR/bin:$PATH" ANYROUTER_TOKEN='sk-ant-gemini-secret' \
     TG_BOT_TOKEN='tg-present' TG_CHAT_ID='707175014' ANYROUTER_TOKENS='present' \
@@ -1103,13 +1113,57 @@ test_gemini_adapter_success_and_secrets() {
     assert_contains "$output" 'message=non_empty_response' &&
     assert_not_contains "$output" 'sk-ant-gemini-secret' &&
     ! grep -q 'sk-ant-gemini-secret' "$ADAPTER_TEST_DIR/argv" &&
-    grep -q 'Authorization: Bearer sk-ant-gemini-secret' "$ADAPTER_TEST_DIR/config.copy" &&
+    grep -q 'x-goog-api-key: sk-ant-gemini-secret' "$ADAPTER_TEST_DIR/config.copy" &&
     assert_eq 600 "$(cat "$ADAPTER_TEST_DIR/config.mode")" &&
-    grep -q 'chat/completions' "$ADAPTER_TEST_DIR/argv" &&
-    grep -q '"gemini-2.5-pro"' "$ADAPTER_TEST_DIR/payload.copy" &&
+    grep -Fq 'https://anyrouter.top/v1beta/models/gemini-2.5-pro:generateContent' "$ADAPTER_TEST_DIR/argv" &&
     grep -q 'Reply with OK only.' "$ADAPTER_TEST_DIR/payload.copy" &&
     grep -q '^TG_BOT_TOKEN=$' "$ADAPTER_TEST_DIR/env" &&
-    grep -q '^TG_CHAT_ID=$' "$ADAPTER_TEST_DIR/env"
+    grep -q '^TG_CHAT_ID=$' "$ADAPTER_TEST_DIR/env" &&
+    python - "$ADAPTER_TEST_DIR/payload.copy" <<'PY'
+import json, sys
+
+payload = json.load(open(sys.argv[1], encoding="utf-8"))
+assert payload == {
+    "contents": [{"role": "user", "parts": [{"text": "Reply with OK only."}]}],
+    "generationConfig": {"maxOutputTokens": 512},
+}
+PY
+  local assertion_status=$?
+  rm -rf "$ADAPTER_TEST_DIR"
+  return "$assertion_status"
+}
+
+test_gemini_adapter_native_base_and_response() {
+  setup_adapter_fixture || return
+  write_fake_gemini_curl
+  export GEMINI_TEST_DIR="$ADAPTER_TEST_DIR" GEMINI_HTTP_CODE=200 GEMINI_CURL_EXIT=0
+  export GEMINI_RESPONSE='{"candidates":[{"content":{"parts":[{"text":"OK"}]}}]}'
+  local output response
+  output="$(PATH="$ADAPTER_TEST_DIR/bin:$PATH" ANYROUTER_TOKEN='fixture-api-key' \
+    bash "$ROOT_DIR/scripts/adapters/gemini.sh" \
+    'https://anyrouter.top/v1beta/' 'models/gemini-2.5-pro' 'Reply with OK only.' 2>&1)"
+  assert_contains "$output" 'status=success' &&
+    grep -Fq 'https://anyrouter.top/v1beta/models/gemini-2.5-pro:generateContent' "$ADAPTER_TEST_DIR/argv" ||
+    { rm -rf "$ADAPTER_TEST_DIR"; return 1; }
+  for response in \
+    '{"choices":[{"message":{"content":"OK"}}]}' \
+    '{"candidates":[{"content":{"parts":[{"text":"thinking","thought":true}]}}]}' \
+    '{"candidates":[{"content":{"parts":[{"text":" "}]}}]}' \
+    '{"candidates":[{"content":{"parts":null}}]}' \
+    '{"promptFeedback":{"blockReason":"SAFETY"}}' \
+    '{"candidates":"invalid"}' \
+    '[]'; do
+    output="$(GEMINI_RESPONSE="$response" PATH="$ADAPTER_TEST_DIR/bin:$PATH" ANYROUTER_TOKEN='fixture-api-key' \
+      bash "$ROOT_DIR/scripts/adapters/gemini.sh" \
+      'https://anyrouter.top/v1beta' 'gemini-test' 'Reply with OK only.' 2>&1)"
+    assert_contains "$output" 'status=retryable' &&
+      assert_contains "$output" 'message=empty_response' ||
+      { rm -rf "$ADAPTER_TEST_DIR"; return 1; }
+  done
+  output="$(GEMINI_HTTP_CODE=000 GEMINI_CURL_EXIT=28 PATH="$ADAPTER_TEST_DIR/bin:$PATH" ANYROUTER_TOKEN='fixture-api-key' \
+    bash "$ROOT_DIR/scripts/adapters/gemini.sh" \
+    'https://anyrouter.top/v1beta' 'gemini-test' 'Reply with OK only.' 2>&1)"
+  assert_contains "$output" 'message=request_timeout'
   local assertion_status=$?
   rm -rf "$ADAPTER_TEST_DIR"
   return "$assertion_status"
@@ -1165,7 +1219,8 @@ run_adapter_tests() {
   run_case "GPT Codex adapter maps request configuration errors" test_gpt_adapter_request_configuration_error
   run_case "GPT Codex adapter maps transport failure to retryable" test_gpt_adapter_network_failure
   run_case "GPT Codex adapter bounds a blocked request with timeout" test_gpt_adapter_timeout_is_retryable
-  run_case "Gemini adapter POSTs chat/completions with a private bearer config" test_gemini_adapter_success_and_secrets
+  run_case "Gemini adapter POSTs native v1beta generateContent with private authentication" test_gemini_adapter_success_and_secrets
+  run_case "Gemini accepts v1beta URLs and validates native candidate text" test_gemini_adapter_native_base_and_response
   run_case "Gemini adapter classifies capacity, auth, model, empty and transport failures" test_gemini_adapter_error_categories
   run_case "Claude adapter uses an isolated HOME and root base URL" test_claude_adapter_isolated_success
   run_case "Claude adapter maps 429 without exposing CLI output" test_claude_adapter_rate_limit_is_safe
@@ -2220,10 +2275,11 @@ case "$url" in
     printf 'models\n' >> "$FORMAL_REQUESTS"
     if [ -n "$output_file" ]; then cp "$FORMAL_MODELS" "$output_file"; else cat "$FORMAL_MODELS"; fi
     ;;
-  */chat/completions)
-    model="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["model"])' "$payload_file")"
+  */v1beta/models/*:generateContent)
+    model="${url##*/}"
+    model="${model%:generateContent}"
     printf 'gemini:%s\n' "$model" >> "$FORMAL_REQUESTS"
-    printf '%s' '{"choices":[{"message":{"content":"safe response"}}]}' > "$output_file"
+    printf '%s' '{"candidates":[{"content":{"parts":[{"text":"safe response"}]}}]}' > "$output_file"
     printf '200'
     ;;
   *) exit 97 ;;
@@ -2507,6 +2563,8 @@ for flag in ("--ephemeral", "--skip-git-repo-check", "--sandbox", "--model"):
     assert flag in verify_body
 assert "CHAIN_STARTED_EPOCH: ${{ steps.stop-check.outputs.chain_started_epoch }}" in text
 assert "CHAIN_ID: ${{ steps.stop-check.outputs.chain_id }}" in text
+assert re.search(r"^ {10}PROBE_MIN_SEC:", text, re.M)
+assert re.search(r"^ {10}PROBE_MAX_SEC:", text, re.M)
 PY
 }
 
@@ -2642,8 +2700,8 @@ test_readme_and_env_describe_dual_pool_controls() {
     grep -q 'TG_BOT_TOKEN' "$ROOT_DIR/.env.example" &&
     grep -q 'TG_CHAT_ID' "$ROOT_DIR/.env.example" &&
     grep -Fq 'opus[1m]' "$ROOT_DIR/.env.example" &&
-    grep -q '3.*10.*秒' "$ROOT_DIR/README.md" &&
-    grep -q '180.*300.*秒' "$ROOT_DIR/README.md" &&
+    grep -q '2 秒' "$ROOT_DIR/README.md" &&
+    grep -q 'ANYROUTER_PROBE_MIN_SEC' "$ROOT_DIR/README.md" &&
     grep -q 'ANYROUTER_KEEPALIVE_SEC' "$ROOT_DIR/README.md" &&
     grep -q '4.*小时.*50.*分钟' "$ROOT_DIR/README.md" &&
     grep -q 'mode.*stop' "$ROOT_DIR/README.md" &&

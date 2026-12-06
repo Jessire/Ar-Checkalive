@@ -23,6 +23,17 @@ normalize_claude_base_url() {
   printf '%s\n' "$value"
 }
 
+normalize_gemini_base_url() {
+  local value="${1:-$DEFAULT_BASE_URL}"
+  while [[ "$value" == */ ]]; do value="${value%/}"; done
+  if [ "$value" = 'https://anyrouter.top/v1beta' ]; then
+    printf '%s\n' "$value"
+    return 0
+  fi
+  value="$(normalize_claude_base_url "$value")" || return
+  printf '%s/v1beta\n' "$value"
+}
+
 load_single_token() {
   local line trimmed
   while IFS= read -r line; do

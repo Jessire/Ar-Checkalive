@@ -1,13 +1,13 @@
 # Checkalive
 
-本项目只面向 GitHub Actions。它使用一个 key，同时维护三个互不通用的请求池：Claude 池、GPT 池和 Gemini 池。三路分别使用 Anthropic Messages、OpenAI Responses 和 Gemini 兼容的 Chat Completions 协议。一个池拿到 429，不代表其他池也能用，所以三边分别计时、重试、通知和保存阶段。
+本项目面向 GitHub Actions, 使用一个 key 同时维护 Claude 池、GPT 池和 Gemini 池. 三路分别使用 Anthropic Messages、OpenAI Responses 和 Gemini v1beta generateContent 协议, 各自计时、重试、通知和保存阶段.
 
 ## 它会做什么
 
 1. 每天 UTC 18:00（北京时间/新加坡时间次日 02:00）启动；也可以在 Actions 页面手动运行 `start`。
-2. Claude、GPT 和 Gemini 各自每次请求完成后随机等待 3–10 秒，直到该池成功（探测阶段）。
+2. Claude、GPT 和 Gemini 每次请求完成后等待 2 秒再探测. `ANYROUTER_PROBE_MIN_SEC` 和 `ANYROUTER_PROBE_MAX_SEC` 可设置等待范围.
 3. 某个池成功后发 Telegram 或 QQ 邮件提醒"可以使用"，然后按 `ANYROUTER_KEEPALIVE_SEC` 决定：
-   - 留空：默认每次 180–300 秒随机保活；
+   - 留空时工作流默认每次等待 2 秒保活.
    - `0`：不保活，该池发完通知就结束；三池都结束后整条链停止，不再 relay；
    - `N` 或 `A-B`：固定 N 秒，或 A 到 B 秒随机。
 4. 保活持续到你手动停止；约 4 小时 50 分钟时自动 relay 下一棒，避免 GitHub Actions 的单次时长上限。
@@ -21,7 +21,7 @@
 | --- | --- | --- |
 | `ANYROUTER_TOKENS` | Secret | 一个 key；兼容多行格式，只使用第一条非空行 |
 | `TG_BOT_TOKEN` | Secret | 可选，Telegram Bot Token，接收成功和配置错误提醒 |
-| `TG_CHAT_ID` | Secret | 可选，Telegram chat id，例如 `707175014` |
+| `TG_CHAT_ID` | Secret | Telegram 通知接收会话的 chat id |
 | `QQ_EMAIL` | Secret | 可选，接收成功和配置错误提醒 |
 | `QQ_SMTP_AUTH_CODE` | Secret | 可选，QQ 邮箱 SMTP 授权码，不是登录密码 |
 | `ANYROUTER_CLAUDE_MODEL` | Variable | 可选；留空使用 `opus[1m]`；支持语义写法，见下 |
@@ -59,7 +59,7 @@ Anyrouter 的 Claude 通道要求 1M 上下文。脚本拿到完整 id（如 `cl
 
 - Claude 池通过 Claude Code CLI 请求 Anyrouter，使用临时隔离的 HOME 和配置目录。
 - GPT 池通过 Codex CLI 请求 Anyrouter 的 Responses 接口。脚本临时生成只含地址、模型名和 `wire_api = "responses"` 的 Codex 配置；key 只放进子进程的 `OPENAI_API_KEY` 环境变量，不写进配置、不放进命令参数。
-- Gemini 池直接用 curl 请求 `/v1/chat/completions` 兼容接口，不安装额外 CLI；key 只写进私有 curl 配置，不进入 argv。
+- Gemini 池用 curl 请求 `/v1beta/models/{model}:generateContent`, 通过 `x-goog-api-key` 传入 Key. 请求包含 `contents[].parts[].text` 和 `generationConfig.maxOutputTokens`, 响应以 `candidates[].content.parts[].text` 中有实际文本为成功. 地址从 Anyrouter 根地址或 `/v1` 自动转换为 `/v1beta`, Key 保存在私有 curl 配置中.
 
 临时目录在每次请求结束或被停止时清理，不会读取或覆盖运行环境原有的 Claude Code / Codex 用户配置。
 
@@ -110,7 +110,7 @@ GitHub Actions 无法自动感知你是否已经在本地开始使用 Anyrouter�
 | 上游错误 | `upstream_error` | 5xx；Codex 显示的 "We’re currently experiencing high demand" 就是上游 500，继续探测 |
 | CLI命令不可用 / CLI参数错误 / CLI配置错误 | `cli_*` | 本地安装或参数问题 |
 
-内部代码（右列）是 state 文件和 relay 用的英文值，日志只显示中文。Claude 子进程关闭了 CLI 自带重试（`CLAUDE_CODE_MAX_RETRIES=0`），由池 worker 统一控制 3–10 秒的重试节奏。
+内部代码（右列）是 state 文件和 relay 用的英文值, 日志显示中文. Claude 子进程关闭 CLI 自带重试（`CLAUDE_CODE_MAX_RETRIES=0`）, 由池 worker 按工作流配置的 2 秒等待时间重试.
 
 三个池的状态、通知标记和通知渠道彼此独立；Telegram 或邮件发送失败只记一条错误，不会回退池状态。
 

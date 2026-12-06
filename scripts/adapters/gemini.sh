@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 第三路：Gemini 通过 Anyrouter 的 OpenAI Chat Completions 兼容接口探测。
+# 第三路通过 Anyrouter 的 Gemini v1beta generateContent 接口探测。
 set -euo pipefail
 
 if [ "$#" -ne 3 ] || [ -z "${ANYROUTER_TOKEN:-}" ]; then
@@ -15,14 +15,15 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../lib/common.sh
 source "$SCRIPT_DIR/../lib/common.sh"
 
-base_url="$(normalize_base_url "$base_url_arg")"
+base_url="$(normalize_gemini_base_url "$base_url_arg")"
 start_epoch="$(date +%s)"
 REQUEST_TIMEOUT_SEC="${REQUEST_TIMEOUT_SEC:-120}"
 [[ "$REQUEST_TIMEOUT_SEC" =~ ^[1-9][0-9]*$ ]] || {
   printf 'status=invalid\nhttp_code=000\nelapsed_sec=0\ncli_exit_code=0\nmessage=invalid_timeout_setting\n'
   exit 0
 }
-[[ "$model" =~ ^[A-Za-z0-9._:/+-]{1,128}$ ]] || {
+model="${model#models/}"
+[[ "$model" =~ ^[A-Za-z0-9._+-]{1,128}$ ]] || {
   printf 'status=invalid\nhttp_code=000\nelapsed_sec=0\ncli_exit_code=0\nmessage=invalid_request\n'
   exit 0
 }
@@ -37,21 +38,19 @@ curl_pid=''
 trap 'rm -rf "$work_dir"' EXIT
 trap 'trap - TERM INT; kill_tree "$curl_pid"; rm -rf "$work_dir"; exit 143' TERM INT
 
-"$(py)" - "$model" "$prompt" "$payload_file" <<'PY'
+"$(py)" - "$prompt" "$payload_file" <<'PY'
 import json, sys
 
-model, prompt, destination = sys.argv[1], sys.argv[2], sys.argv[3]
+prompt, destination = sys.argv[1], sys.argv[2]
 payload = {
-    "model": model,
-    "messages": [{"role": "user", "content": prompt}],
-    "max_tokens": 512,
-    "stream": False,
+    "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+    "generationConfig": {"maxOutputTokens": 512},
 }
 with open(destination, "w", encoding="utf-8") as handle:
     json.dump(payload, handle, ensure_ascii=False)
 PY
 # key 只写进私有 curl 配置，不进入 argv 或响应文件。
-printf 'header = "Authorization: Bearer %s"\nheader = "Content-Type: application/json"\n' \
+printf 'header = "x-goog-api-key: %s"\nheader = "Content-Type: application/json"\n' \
   "$token" > "$curl_config"
 
 curl_status=0
@@ -64,7 +63,7 @@ env -u GITHUB_TOKEN -u QQ_EMAIL -u QQ_SMTP_AUTH_CODE -u TG_BOT_TOKEN -u TG_CHAT_
     --max-time "$REQUEST_TIMEOUT_SEC" \
     --write-out '%{http_code}' --output "$response_file" \
     --data-binary "@$payload_file" \
-    "$base_url/chat/completions" >"$work_dir/http_code" 2>/dev/null &
+    "$base_url/models/$model:generateContent" >"$work_dir/http_code" 2>/dev/null &
 curl_pid=$!
 wait "$curl_pid" || curl_status=$?
 curl_pid=''
@@ -74,9 +73,9 @@ elapsed_sec="$(( $(date +%s) - start_epoch ))"
 http_code="$(tr -cd '0-9' < "$work_dir/http_code" 2>/dev/null || true)"
 [[ "$http_code" =~ ^[0-9]{3}$ ]] || http_code=000
 
-if [ "$curl_status" -eq 124 ]; then
-  printf 'status=retryable\nhttp_code=%s\nelapsed_sec=%s\ncli_exit_code=124\nmessage=request_timeout\n' \
-    "$http_code" "$elapsed_sec"
+if [ "$curl_status" -eq 124 ] || [ "$curl_status" -eq 28 ]; then
+  printf 'status=retryable\nhttp_code=%s\nelapsed_sec=%s\ncli_exit_code=%s\nmessage=request_timeout\n' \
+    "$http_code" "$elapsed_sec" "$curl_status"
   exit 0
 fi
 if [ "$curl_status" -ne 0 ]; then
@@ -94,15 +93,22 @@ try:
 except (OSError, ValueError):
     raise SystemExit(1)
 
-choices = payload.get("choices") or []
-content = None
-if choices and isinstance(choices[0], dict):
-    message = choices[0].get("message") or {}
-    content = message.get("content")
-if isinstance(content, str):
-    raise SystemExit(0 if content.strip() else 1)
-if isinstance(content, list):
-    raise SystemExit(0 if any(isinstance(part, str) and part.strip() for part in content) else 1)
+if not isinstance(payload, dict) or payload.get("error"):
+    raise SystemExit(1)
+candidates = payload.get("candidates")
+if not isinstance(candidates, list):
+    raise SystemExit(1)
+for candidate in candidates:
+    content = candidate.get("content") if isinstance(candidate, dict) else None
+    parts = content.get("parts") if isinstance(content, dict) else None
+    if not isinstance(parts, list):
+        continue
+    for part in parts:
+        if not isinstance(part, dict) or part.get("thought"):
+            continue
+        text = part.get("text")
+        if isinstance(text, str) and text.strip():
+            raise SystemExit(0)
 raise SystemExit(1)
 PY
   then
@@ -136,7 +142,7 @@ case "$http_code" in
     message=upstream_error
     ;;
 esac
-if [ "$status" = retryable ] && grep -Eqi 'unknown[ _-]*model|model.*(not found|does not exist|unsupported|not supported)|unsupported.*(model|protocol)' "$response_file" 2>/dev/null; then
+if { [ "$status" = retryable ] || [ "$message" = request_configuration_error ]; } && grep -Eqi 'unknown[ _-]*model|model.*(not found|does not exist|unsupported|not supported)|unsupported.*(model|protocol)|not supported for generateContent' "$response_file" 2>/dev/null; then
   status=invalid
   message=model_or_protocol_error
 fi
