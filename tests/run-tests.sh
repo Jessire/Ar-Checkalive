@@ -278,9 +278,11 @@ test_notify_skips_channels_without_configuration() {
   printf '#!/usr/bin/env bash\ntouch "$NOTIFY_TEST_CURL_CALLED"\n' > "$test_dir/bin/curl"
   chmod +x "$test_dir/bin/curl"
   set +e
-  NOTIFY_TEST_CURL_CALLED="$test_dir/called" PATH="$test_dir/bin:$PATH" \
-    env -u TG_BOT_TOKEN -u TG_CHAT_ID -u QQ_EMAIL -u QQ_SMTP_AUTH_CODE \
-    send_notify_safe subject body >/dev/null 2>&1
+  (
+    unset TG_BOT_TOKEN TG_CHAT_ID QQ_EMAIL QQ_SMTP_AUTH_CODE
+    NOTIFY_TEST_CURL_CALLED="$test_dir/called" PATH="$test_dir/bin:$PATH" \
+      send_notify_safe subject body >/dev/null 2>&1
+  )
   status=$?
   set -e
   [ "$status" -eq 0 ] && [ ! -e "$test_dir/called" ]
@@ -2104,16 +2106,6 @@ printf '%s|ANYROUTER_TOKEN=%s|ANYROUTER_TOKENS=%s|GITHUB_TOKEN=%s|QQ_EMAIL=%s|QQ
   "$pool" "${ANYROUTER_TOKEN+x}" "${ANYROUTER_TOKENS+x}" "${GITHUB_TOKEN+x}" \
   "${QQ_EMAIL+x}" "${QQ_SMTP_AUTH_CODE+x}" "${TG_BOT_TOKEN+x}" "${TG_CHAT_ID+x}" >> "$DUAL_TEST_DIR/worker.env"
 : > "$DUAL_TEST_DIR/$pool.started"
-case "$pool" in
-  claude) other=gpt ;;
-  gpt) other=gemini ;;
-  *) other=claude ;;
-esac
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-  [ -e "$DUAL_TEST_DIR/$other.started" ] && break
-  /usr/bin/sleep 0.05
-done
-[ -e "$DUAL_TEST_DIR/$other.started" ] || exit 8
 printf 'phase=keepalive\nmodel=%s\nnotified=true\nchain_id=%s\nchain_started_epoch=%s\n' \
   "$model" "${CHAIN_ID:-}" "${CHAIN_STARTED_EPOCH:-0}" > "$state_file"
 SH

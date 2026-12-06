@@ -6,7 +6,7 @@
 
 1. 每天 UTC 18:00（北京时间/新加坡时间次日 02:00）启动；也可以在 Actions 页面手动运行 `start`。
 2. Claude、GPT 和 Gemini 各自每次请求完成后随机等待 3–10 秒，直到该池成功（探测阶段）。
-3. 某个池成功后发 Telegram 或 QQ 邮件提醒"可以使用"，然后按 `XXXXX_KEEPALIVE_SEC` 决定：
+3. 某个池成功后发 Telegram 或 QQ 邮件提醒"可以使用"，然后按 `ANYROUTER_KEEPALIVE_SEC` 决定：
    - 留空：默认每次 180–300 秒随机保活；
    - `0`：不保活，该池发完通知就结束；三池都结束后整条链停止，不再 relay；
    - `N` 或 `A-B`：固定 N 秒，或 A 到 B 秒随机。
@@ -19,15 +19,15 @@
 
 | 名称 | 类型 | 用途 |
 | --- | --- | --- |
-| `AXXX_TOKENS` | Secret | 一个 key；兼容多行格式，只使用第一条非空行 |
+| `ANYROUTER_TOKENS` | Secret | 一个 key；兼容多行格式，只使用第一条非空行 |
 | `TG_BOT_TOKEN` | Secret | 可选，Telegram Bot Token，接收成功和配置错误提醒 |
 | `TG_CHAT_ID` | Secret | 可选，Telegram chat id，例如 `707175014` |
 | `QQ_EMAIL` | Secret | 可选，接收成功和配置错误提醒 |
 | `QQ_SMTP_AUTH_CODE` | Secret | 可选，QQ 邮箱 SMTP 授权码，不是登录密码 |
-| `AXXX_CLAUDE_MODEL` | Variable | 可选；留空使用 `opus[1m]`；支持语义写法，见下 |
-| `AXXX_GPT_MODEL` | Variable | 可选；留空自动选最新 GPT 文本模型；支持语义写法 |
-| `AXXX_GEMINI_MODEL` | Variable | 可选；留空自动选最新 Gemini；支持语义写法 |
-| `AXXX_KEEPALIVE_SEC` | Variable | 可选；保活间隔，见上 |
+| `ANYROUTER_CLAUDE_MODEL` | Variable | 可选；留空使用 `opus[1m]`；支持语义写法，见下 |
+| `ANYROUTER_GPT_MODEL` | Variable | 可选；留空自动选最新 GPT 文本模型；支持语义写法 |
+| `ANYROUTER_GEMINI_MODEL` | Variable | 可选；留空自动选最新 Gemini；支持语义写法 |
+| `ANYROUTER_KEEPALIVE_SEC` | Variable | 可选；保活间隔，见上 |
 
 模型名要放在 **Variables** 而不是 Secrets：Secret 的值会在日志里被打码成 `***`，比如写 `5.5` 会让 `gpt-5.5` 在日志里显示成 `gpt-***`。
 
@@ -46,7 +46,7 @@
 
 ### Claude 的 1M 上下文
 
-AXXX 的 Claude 通道要求 1M 上下文。脚本拿到完整 id（如 `claude-opus-5-5`）时，会自动：
+Anyrouter 的 Claude 通道要求 1M 上下文。脚本拿到完整 id（如 `claude-opus-5-5`）时，会自动：
 
 - 按 id 判断档位（fable / opus / sonnet / haiku），设置 `ANTHROPIC_DEFAULT_OPUS_MODEL=claude-opus-5-5[1M]` 这类环境变量；
 - 以 `--model opus[1m]` 调用 Claude Code CLI，让 CLI 走 1M 分支。
@@ -57,26 +57,26 @@ AXXX 的 Claude 通道要求 1M 上下文。脚本拿到完整 id（如 `claude-
 
 ## 请求是怎样发出的
 
-- Claude 池通过 Claude Code CLI 请求 AXXX，使用临时隔离的 HOME 和配置目录。
-- GPT 池通过 Codex CLI 请求 AXXX 的 Responses 接口。脚本临时生成只含地址、模型名和 `wire_api = "responses"` 的 Codex 配置；key 只放进子进程的 `OPENAI_API_KEY` 环境变量，不写进配置、不放进命令参数。
+- Claude 池通过 Claude Code CLI 请求 Anyrouter，使用临时隔离的 HOME 和配置目录。
+- GPT 池通过 Codex CLI 请求 Anyrouter 的 Responses 接口。脚本临时生成只含地址、模型名和 `wire_api = "responses"` 的 Codex 配置；key 只放进子进程的 `OPENAI_API_KEY` 环境变量，不写进配置、不放进命令参数。
 - Gemini 池直接用 curl 请求 `/v1/chat/completions` 兼容接口，不安装额外 CLI；key 只写进私有 curl 配置，不进入 argv。
 
 临时目录在每次请求结束或被停止时清理，不会读取或覆盖运行环境原有的 Claude Code / Codex 用户配置。
 
 ## 正式停止方式
 
-在 `Actions -> AXXX Keepalive -> Run workflow` 中选择 `mode=stop`。stop job 会写一个保存一天的 stop marker，并两次扫描、取消同一工作流里排队或运行中的旧链。
+在 `Actions -> Anyrouter Keepalive -> Run workflow` 中选择 `mode=stop`。stop job 会写一个保存一天的 stop marker，并两次扫描、取消同一工作流里排队或运行中的旧链。
 
 直接点某个 run 的 **Cancel** 只能兜底：它不会写 marker，已经 dispatch 但尚未启动的下一棒可能重新运行。第二天的 cron 会生成新的链路时间，不会被前一天的 stop marker 永久挡住；永久停用请在 Actions 页面禁用 workflow。
 
-GitHub Actions 无法自动感知你是否已经在本地开始使用 Anyrouter；用完后仍要手动运行 mode=stop。或者把 `AXXX_KEEPALIVE_SEC` 设成 `0`，可用即通知、通知完即停。
+GitHub Actions 无法自动感知你是否已经在本地开始使用 Anyrouter；用完后仍要手动运行 mode=stop。或者把 `ANYROUTER_KEEPALIVE_SEC` 设成 `0`，可用即通知、通知完即停。
 
 ## 工作流
 
 | 工作流 | 用途 |
 | --- | --- |
-| `AXXX Keepalive` | 定时三池探测、保活、relay、`mode=stop` |
-| `AXXX Keepalive (Once)` | 手动每池请求一次，不 relay，适合短测 |
+| `Anyrouter Keepalive` | 定时三池探测、保活、relay、`mode=stop` |
+| `Anyrouter Keepalive (Once)` | 每池手动请求一次，不 relay，适合短测 |
 
 旧的 legacy 入口（`keepalive.sh`、`run-all.sh`、`monitor-recovery`）已删除。
 
@@ -124,6 +124,6 @@ GitHub Actions 无法自动感知你是否已经在本地开始使用 Anyrouter�
 bash tests/run-tests.sh
 ```
 
-测试使用假 `claude`、假 codex、假 `curl`、假 key 和临时 HOME，不会访问真实 AXXX。需要 bash、python3、GNU `timeout`。
+测试使用假 `claude`、假 codex、假 `curl`、假 key 和临时 HOME，不会访问真实 Anyrouter。需要 bash、python3、GNU `timeout`。
 
 项目不承诺请求一定能提高优先级，只报告实际观察到的成功、429、网络故障或配置错误。请遵守上游的服务条款和 GitHub Actions 使用限制。

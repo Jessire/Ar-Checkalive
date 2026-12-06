@@ -20,7 +20,7 @@ discover_models() (
   trap 'rm -f "$curl_config" "$response_file"' EXIT
   trap 'trap - TERM INT; kill_tree "$curl_pid"; rm -f "$curl_config" "$response_file"; exit 143' TERM INT
   case "$family" in claude|gpt|gemini) ;; *) return 2 ;; esac
-  if [[ "$selector" == *'['* || "$selector" =~ ^(claude|gpt)- ]]; then
+  if [[ "$selector" == *'['* || "$selector" =~ ^(claude|gpt|gemini)- ]]; then
     printf '%s\n' "$selector"
     return 0
   fi
