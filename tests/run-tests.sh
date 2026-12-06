@@ -2519,7 +2519,7 @@ assert json.loads(inputs["models"]) == {
     "gpt": [],
     "gemini": ["gemini-4-neon", "gemini-4-carbon"],
 }
-states = inputs["model_states"]
+states = json.loads(inputs["model_states"])
 assert {state["model"] for state in states} == {
     "claude-fable-5-2", "gemini-4-neon", "gemini-4-carbon"
 }
@@ -2615,8 +2615,8 @@ test_workflows_enforce_stop_and_secret_boundaries() {
     grep -q 'https://anyrouter.top/v1' "$workflow" &&
     grep -q 'inputs.models || vars.ANYROUTER_MODELS' "$workflow" &&
     grep -q 'MODEL_STATES:.*inputs.model_states' "$workflow" &&
-    grep -Fq "contains(env.ANYROUTER_MODELS, 'claude-')" "$workflow" &&
-    grep -Fq "contains(env.ANYROUTER_MODELS, 'gpt-')" "$workflow" &&
+    grep -Fq "contains(steps.model-list.outputs.models, 'claude-')" "$workflow" &&
+    grep -Fq "contains(steps.model-list.outputs.models, 'gpt-')" "$workflow" &&
     python - "$workflow" <<'PY'
 import pathlib, re, sys
 text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
@@ -2642,8 +2642,8 @@ assert "CHAIN_STARTED_EPOCH: ${{ steps.stop-check.outputs.chain_started_epoch }}
 assert "CHAIN_ID: ${{ steps.stop-check.outputs.chain_id }}" in text
 assert "models:" in text and "model_states:" in text
 assert "inputs.models || vars.ANYROUTER_MODELS" in text
-assert "contains(env.ANYROUTER_MODELS, 'claude-')" in text
-assert "contains(env.ANYROUTER_MODELS, 'gpt-')" in text
+assert "contains(steps.model-list.outputs.models, 'claude-')" in text
+assert "contains(steps.model-list.outputs.models, 'gpt-')" in text
 assert re.search(r"^ {10}PROBE_MIN_SEC:", text, re.M)
 assert re.search(r"^ {10}PROBE_MAX_SEC:", text, re.M)
 PY
@@ -2723,9 +2723,9 @@ test_once_and_legacy_workflows_use_new_entrypoints() {
     grep -q 'inputs.models || vars.ANYROUTER_MODELS' "$once" &&
     grep -q 'MODEL_CONFIG_FILE:' "$once" &&
     grep -q 'description:.*model list' "$once" &&
-    grep -Fq "contains(env.ANYROUTER_MODELS, 'claude-')" "$once" &&
+    grep -Fq "contains(steps.model-list.outputs.models, 'claude-')" "$once" &&
     grep -q 'npm install -g @openai/codex' "$once" &&
-    grep -Fq "if: contains(env.ANYROUTER_MODELS, 'gpt-')" "$once" &&
+    grep -Fq "if: contains(steps.model-list.outputs.models, 'gpt-')" "$once" &&
     python - "$once" <<'PY'
 import pathlib, sys
 text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
