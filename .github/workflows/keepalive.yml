@@ -21,14 +21,22 @@ on:
       gpt_phase:
         required: false
         default: probing
+      gemini_phase:
+        required: false
+        default: probing
       claude_model:
         required: false
       gpt_model:
+        required: false
+      gemini_model:
         required: false
       claude_notified:
         required: false
         default: "false"
       gpt_notified:
+        required: false
+        default: "false"
+      gemini_notified:
         required: false
         default: "false"
       chain_id:
@@ -76,13 +84,17 @@ jobs:
       ANYROUTER_BASE_URL: ${{ inputs.base_url || 'https://anyrouter.top/v1' }}
       ANYROUTER_CLAUDE_MODEL: ${{ vars.ANYROUTER_CLAUDE_MODEL }}
       ANYROUTER_GPT_MODEL: ${{ vars.ANYROUTER_GPT_MODEL }}
+      ANYROUTER_GEMINI_MODEL: ${{ vars.ANYROUTER_GEMINI_MODEL }}
       KEEPALIVE_SEC: ${{ vars.ANYROUTER_KEEPALIVE_SEC || '2' }}
       CLAUDE_PHASE: ${{ inputs.claude_phase }}
       GPT_PHASE: ${{ inputs.gpt_phase }}
+      GEMINI_PHASE: ${{ inputs.gemini_phase }}
       CLAUDE_MODEL: ${{ inputs.claude_model }}
       GPT_MODEL: ${{ inputs.gpt_model }}
+      GEMINI_MODEL: ${{ inputs.gemini_model }}
       CLAUDE_NOTIFIED: ${{ inputs.claude_notified }}
       GPT_NOTIFIED: ${{ inputs.gpt_notified }}
+      GEMINI_NOTIFIED: ${{ inputs.gemini_notified }}
       CHAIN_ID: ${{ inputs.chain_id }}
       CHAIN_STARTED_EPOCH: ${{ inputs.chain_started_epoch }}
     steps:
@@ -136,6 +148,8 @@ jobs:
           ANYROUTER_TOKENS: ${{ secrets.ANYROUTER_TOKENS }}
           QQ_EMAIL: ${{ secrets.QQ_EMAIL }}
           QQ_SMTP_AUTH_CODE: ${{ secrets.QQ_SMTP_AUTH_CODE }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_REF_NAME: ${{ github.ref_name }}

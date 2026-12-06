@@ -203,6 +203,92 @@ test_send_email_rejects_invalid_timeout_settings() {
   return "$assertion_status"
 }
 
+test_send_telegram_hides_bot_token_from_curl_argv() {
+  with_common || return
+  local test_dir output status config_path
+  test_dir="$(mktemp -d)" || return
+  mkdir -p "$test_dir/bin"
+  export TG_SECURITY_DIR="$test_dir"
+  cat > "$test_dir/bin/curl" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" > "$TG_SECURITY_DIR/curl.argv"
+printf 'TG_BOT_TOKEN=%s\nTG_CHAT_ID=%s\nANYROUTER_TOKENS=%s\n' \
+  "${TG_BOT_TOKEN+x}" "${TG_CHAT_ID+x}" "${ANYROUTER_TOKENS+x}" > "$TG_SECURITY_DIR/curl.env"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --config|-K)
+      printf '%s\n' "$2" > "$TG_SECURITY_DIR/config.path"
+      stat -c '%a' "$2" > "$TG_SECURITY_DIR/config.mode"
+      cp "$2" "$TG_SECURITY_DIR/config.copy"
+      shift 2
+      ;;
+    --data-binary)
+      cp "${2#@}" "$TG_SECURITY_DIR/payload.copy"
+      shift 2
+      ;;
+    *) shift ;;
+  esac
+done
+exit 7
+SH
+  chmod +x "$test_dir/bin/curl"
+  set +e
+  output="$(PATH="$test_dir/bin:$PATH" TG_BOT_TOKEN='tg-test-token' TG_CHAT_ID='707175014' \
+    ANYROUTER_TOKENS=present send_telegram_safe 'subject' 'body' 2>&1)"
+  status=$?
+  set -e
+  config_path="$(cat "$test_dir/config.path" 2>/dev/null || true)"
+  [ "$status" -ne 0 ] && [ -n "$config_path" ] &&
+    ! grep -q 'tg-test-token' "$test_dir/curl.argv" &&
+    grep -q 'tg-test-token/sendMessage' "$test_dir/config.copy" &&
+    grep -q '707175014' "$test_dir/payload.copy" &&
+    assert_eq 600 "$(cat "$test_dir/config.mode")" &&
+    grep -q '^TG_BOT_TOKEN=$' "$test_dir/curl.env" &&
+    grep -q '^TG_CHAT_ID=$' "$test_dir/curl.env" &&
+    [ ! -e "$config_path" ] && assert_not_contains "$output" 'tg-test-token'
+  local assertion_status=$?
+  rm -rf "$test_dir"
+  return "$assertion_status"
+}
+
+test_send_telegram_rejects_invalid_chat_id() {
+  with_common || return
+  local test_dir status
+  test_dir="$(mktemp -d)" || return
+  mkdir -p "$test_dir/bin"
+  printf '#!/usr/bin/env bash\ntouch "$TG_TEST_CURL_CALLED"\n' > "$test_dir/bin/curl"
+  chmod +x "$test_dir/bin/curl"
+  set +e
+  TG_TEST_CURL_CALLED="$test_dir/called" PATH="$test_dir/bin:$PATH" \
+    TG_BOT_TOKEN='tg-test-token' TG_CHAT_ID='not-a-chat-id' \
+    send_telegram_safe subject body >/dev/null 2>&1
+  status=$?
+  set -e
+  [ "$status" -eq 2 ] && [ ! -e "$test_dir/called" ]
+  local assertion_status=$?
+  rm -rf "$test_dir"
+  return "$assertion_status"
+}
+
+test_notify_skips_channels_without_configuration() {
+  with_common || return
+  local test_dir status
+  test_dir="$(mktemp -d)" || return
+  mkdir -p "$test_dir/bin"
+  printf '#!/usr/bin/env bash\ntouch "$NOTIFY_TEST_CURL_CALLED"\n' > "$test_dir/bin/curl"
+  chmod +x "$test_dir/bin/curl"
+  set +e
+  NOTIFY_TEST_CURL_CALLED="$test_dir/called" PATH="$test_dir/bin:$PATH" \
+    env -u TG_BOT_TOKEN -u TG_CHAT_ID -u QQ_EMAIL -u QQ_SMTP_AUTH_CODE \
+    send_notify_safe subject body >/dev/null 2>&1
+  status=$?
+  set -e
+  [ "$status" -eq 0 ] && [ ! -e "$test_dir/called" ]
+  local assertion_status=$?
+  rm -rf "$test_dir"
+  return "$assertion_status"
+}
+
 run_common_tests() {
   run_case "normalize_base_url strips trailing slashes" test_normalize_base_url
   run_case "normalize_claude_base_url removes one trailing v1" test_normalize_claude_base_url
@@ -213,6 +299,9 @@ run_common_tests() {
   run_case "SMTP failure returns safely without exposing credentials" test_send_email_failure_is_safe
   run_case "SMTP credentials are read from a private temporary curl config" test_send_email_hides_smtp_secret_from_curl_argv
   run_case "SMTP timeout settings must be positive integers" test_send_email_rejects_invalid_timeout_settings
+  run_case "Telegram bot token stays in a private curl config" test_send_telegram_hides_bot_token_from_curl_argv
+  run_case "Telegram rejects a malformed chat id before calling curl" test_send_telegram_rejects_invalid_chat_id
+  run_case "notification wrapper skips unconfigured channels" test_notify_skips_channels_without_configuration
 }
 
 with_model_discovery() {
@@ -281,6 +370,22 @@ test_discover_gpt_model() {
   local assertion_status=$?
   rm -rf "$MODEL_TEST_DIR"
   [ "$status" -eq 0 ] && return "$assertion_status"
+}
+
+test_discover_gemini_model() {
+  setup_model_fixture || return
+  printf '%s\n' '{"data":[{"id":"gemini-2.5-pro"},{"id":"gemini-3.0-pro-preview"},{"id":"qwen-3.5-max"},{"id":"claude-opus-5"},{"id":"gpt-6"}]}' > "$MODELS_FIXTURE"
+  with_model_discovery || { rm -rf "$MODEL_TEST_DIR"; return 1; }
+  local default_choice qwen_choice
+  default_choice="$(PATH="$MODEL_TEST_DIR/bin:$PATH" discover_models gemini 'https://anyrouter.top/v1' 'sk-ant-test-secret' '' | sed -n 1p)"
+  qwen_choice="$(PATH="$MODEL_TEST_DIR/bin:$PATH" discover_models gemini 'https://anyrouter.top/v1' 'sk-ant-test-secret' 'qwen' | sed -n 1p)"
+  local status=$?
+  assert_eq "gemini-2.5-pro" "$default_choice" &&
+    assert_eq "qwen-3.5-max" "$qwen_choice" &&
+    [ "$status" -eq 0 ]
+  local assertion_status=$?
+  rm -rf "$MODEL_TEST_DIR"
+  return "$assertion_status"
 }
 
 test_discover_models_returns_ranked_candidates() {
@@ -447,6 +552,7 @@ run_model_tests() {
   run_case "Claude semantic Variable resolves via /models and falls back to opus[1m]" test_claude_semantic_variable_falls_back_to_opus_1m
   run_case "model discovery selects the newest Claude chat model" test_discover_claude_model
   run_case "model discovery selects the newest GPT chat model" test_discover_gpt_model
+  run_case "Gemini discovery prefers stable Gemini and honors other-vendor selectors" test_discover_gemini_model
   run_case "model discovery returns every usable candidate in ranked order" test_discover_models_returns_ranked_candidates
   run_case "GPT semantic version outranks a newer dated snapshot" test_discover_gpt_semantic_version_beats_date
   run_case "a model Variable override skips the models request" test_discover_model_override_skips_http
@@ -947,6 +1053,106 @@ test_gpt_adapter_maps_codex_500_messages() {
   return "$assertion_status"
 }
 
+write_fake_gemini_curl() {
+  cat > "$ADAPTER_TEST_DIR/bin/curl" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" > "$GEMINI_TEST_DIR/argv"
+printf 'TG_BOT_TOKEN=%s\nTG_CHAT_ID=%s\nANYROUTER_TOKENS=%s\n' \
+  "${TG_BOT_TOKEN+x}" "${TG_CHAT_ID+x}" "${ANYROUTER_TOKENS+x}" > "$GEMINI_TEST_DIR/env"
+write_out='' output_file=''
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --config|-K)
+      printf '%s\n' "$2" > "$GEMINI_TEST_DIR/config.path"
+      stat -c '%a' "$2" > "$GEMINI_TEST_DIR/config.mode"
+      cp "$2" "$GEMINI_TEST_DIR/config.copy"
+      shift 2
+      ;;
+    --data-binary)
+      cp "${2#@}" "$GEMINI_TEST_DIR/payload.copy"
+      shift 2
+      ;;
+    --write-out) write_out="$2"; shift 2 ;;
+    --output|-o) output_file="$2"; shift 2 ;;
+    --connect-timeout|--max-time) shift 2 ;;
+    *) shift ;;
+  esac
+done
+if [ -n "$output_file" ]; then printf '%s' "${GEMINI_RESPONSE:-}" > "$output_file"; fi
+[ -z "$write_out" ] || printf '%s' "${GEMINI_HTTP_CODE:-200}"
+exit "${GEMINI_CURL_EXIT:-0}"
+SH
+  chmod +x "$ADAPTER_TEST_DIR/bin/curl"
+}
+
+test_gemini_adapter_success_and_secrets() {
+  setup_adapter_fixture || return
+  write_fake_gemini_curl
+  export GEMINI_TEST_DIR="$ADAPTER_TEST_DIR" GEMINI_HTTP_CODE=200 GEMINI_CURL_EXIT=0
+  export GEMINI_RESPONSE='{"choices":[{"message":{"content":"OK"}}]}'
+  local output status
+  output="$(PATH="$ADAPTER_TEST_DIR/bin:$PATH" ANYROUTER_TOKEN='sk-ant-gemini-secret' \
+    TG_BOT_TOKEN='tg-present' TG_CHAT_ID='707175014' ANYROUTER_TOKENS='present' \
+    bash "$ROOT_DIR/scripts/adapters/gemini.sh" \
+    'https://anyrouter.top/v1/' 'gemini-2.5-pro' 'Reply with OK only.' 2>&1)"
+  status=$?
+  [ "$status" -eq 0 ] && assert_contains "$output" 'status=success' &&
+    assert_contains "$output" 'http_code=200' &&
+    assert_contains "$output" 'message=non_empty_response' &&
+    assert_not_contains "$output" 'sk-ant-gemini-secret' &&
+    ! grep -q 'sk-ant-gemini-secret' "$ADAPTER_TEST_DIR/argv" &&
+    grep -q 'Authorization: Bearer sk-ant-gemini-secret' "$ADAPTER_TEST_DIR/config.copy" &&
+    assert_eq 600 "$(cat "$ADAPTER_TEST_DIR/config.mode")" &&
+    grep -q 'chat/completions' "$ADAPTER_TEST_DIR/argv" &&
+    grep -q '"gemini-2.5-pro"' "$ADAPTER_TEST_DIR/payload.copy" &&
+    grep -q 'Reply with OK only.' "$ADAPTER_TEST_DIR/payload.copy" &&
+    grep -q '^TG_BOT_TOKEN=$' "$ADAPTER_TEST_DIR/env" &&
+    grep -q '^TG_CHAT_ID=$' "$ADAPTER_TEST_DIR/env"
+  local assertion_status=$?
+  rm -rf "$ADAPTER_TEST_DIR"
+  return "$assertion_status"
+}
+
+test_gemini_adapter_error_categories() {
+  setup_adapter_fixture || return
+  write_fake_gemini_curl
+  export GEMINI_TEST_DIR="$ADAPTER_TEST_DIR"
+  local output
+  output="$(GEMINI_HTTP_CODE=429 GEMINI_RESPONSE='{"error":{"message":"private busy detail"}}' \
+    PATH="$ADAPTER_TEST_DIR/bin:$PATH" ANYROUTER_TOKEN='sk-ant-secret-value' \
+    bash "$ROOT_DIR/scripts/adapters/gemini.sh" 'https://anyrouter.top/v1' 'gemini-test' 'Review code' 2>&1)"
+  assert_contains "$output" 'status=rate_limited' &&
+    assert_contains "$output" 'message=capacity_limited' &&
+    assert_not_contains "$output" 'private busy detail' || return 1
+  output="$(GEMINI_HTTP_CODE=404 GEMINI_RESPONSE='{"error":{"message":"unknown model private detail"}}' \
+    PATH="$ADAPTER_TEST_DIR/bin:$PATH" ANYROUTER_TOKEN='sk-ant-secret-value' \
+    bash "$ROOT_DIR/scripts/adapters/gemini.sh" 'https://anyrouter.top/v1' 'gemini-test' 'Review code' 2>&1)"
+  assert_contains "$output" 'status=invalid' &&
+    assert_contains "$output" 'message=model_or_protocol_error' ||
+    { rm -rf "$ADAPTER_TEST_DIR"; return 1; }
+  output="$(GEMINI_HTTP_CODE=401 GEMINI_RESPONSE='{"error":{"message":"private auth detail"}}' \
+    PATH="$ADAPTER_TEST_DIR/bin:$PATH" ANYROUTER_TOKEN='sk-ant-secret-value' \
+    bash "$ROOT_DIR/scripts/adapters/gemini.sh" 'https://anyrouter.top/v1' 'gemini-test' 'Review code' 2>&1)"
+  assert_contains "$output" 'status=invalid' &&
+    assert_contains "$output" 'message=authentication_error' ||
+    { rm -rf "$ADAPTER_TEST_DIR"; return 1; }
+  output="$(GEMINI_HTTP_CODE=200 GEMINI_RESPONSE='{"error":{"message":"private empty detail"}}' \
+    PATH="$ADAPTER_TEST_DIR/bin:$PATH" ANYROUTER_TOKEN='sk-ant-secret-value' \
+    bash "$ROOT_DIR/scripts/adapters/gemini.sh" 'https://anyrouter.top/v1' 'gemini-test' 'Review code' 2>&1)"
+  assert_contains "$output" 'status=retryable' &&
+    assert_contains "$output" 'message=empty_response' ||
+    { rm -rf "$ADAPTER_TEST_DIR"; return 1; }
+  output="$(GEMINI_HTTP_CODE=000 GEMINI_CURL_EXIT=7 GEMINI_RESPONSE='' \
+    PATH="$ADAPTER_TEST_DIR/bin:$PATH" ANYROUTER_TOKEN='sk-ant-secret-value' \
+    bash "$ROOT_DIR/scripts/adapters/gemini.sh" 'https://anyrouter.top/v1' 'gemini-test' 'Review code' 2>&1)"
+  assert_contains "$output" 'status=retryable' &&
+    assert_contains "$output" 'message=transport_error' &&
+    assert_not_contains "$output" 'sk-ant-secret-value'
+  local assertion_status=$?
+  rm -rf "$ADAPTER_TEST_DIR"
+  return "$assertion_status"
+}
+
 run_adapter_tests() {
   run_case "GPT adapter maps Codex's fixed 500 message and 'unexpected status' to real HTTP codes" test_gpt_adapter_maps_codex_500_messages
   run_case "GPT adapter uses an isolated token-free Codex Responses provider" test_gpt_adapter_success_and_json
@@ -957,6 +1163,8 @@ run_adapter_tests() {
   run_case "GPT Codex adapter maps request configuration errors" test_gpt_adapter_request_configuration_error
   run_case "GPT Codex adapter maps transport failure to retryable" test_gpt_adapter_network_failure
   run_case "GPT Codex adapter bounds a blocked request with timeout" test_gpt_adapter_timeout_is_retryable
+  run_case "Gemini adapter POSTs chat/completions with a private bearer config" test_gemini_adapter_success_and_secrets
+  run_case "Gemini adapter classifies capacity, auth, model, empty and transport failures" test_gemini_adapter_error_categories
   run_case "Claude adapter uses an isolated HOME and root base URL" test_claude_adapter_isolated_success
   run_case "Claude adapter maps 429 without exposing CLI output" test_claude_adapter_rate_limit_is_safe
   run_case "Claude adapter maps 503 capacity failures without exposing CLI output" test_claude_adapter_service_unavailable_is_capacity_limited
@@ -1040,6 +1248,21 @@ test_worker_429_then_success_uses_both_intervals() {
     assert_not_contains "$output" 'Review this bounded queue' &&
     assert_not_contains "$output" 'sk-ant-secret-worker' &&
     ! grep -q 'sk-ant-secret-worker' "$state_file"
+  local assertion_status=$?
+  rm -rf "$WORKER_TEST_DIR"
+  return "$assertion_status"
+}
+
+test_worker_supports_gemini_pool_label() {
+  setup_worker_fixture || return
+  printf 'success\n' > "$WORKER_RESULTS"
+  local state_file output status
+  state_file="$WORKER_TEST_DIR/gemini.state"
+  output="$(run_test_worker gemini gemini-2.5-pro "$state_file" 1)"
+  status=$?
+  [ "$status" -eq 0 ] && assert_eq keepalive "$(read_state_value "$state_file" phase)" &&
+    assert_contains "$output" '[Gemini池] 阶段=保活中 模型=gemini-2.5-pro 状态=成功' &&
+    assert_eq 'gemini-2.5-pro' "$(head -n 1 "$WORKER_TEST_DIR/model.log")"
   local assertion_status=$?
   rm -rf "$WORKER_TEST_DIR"
   return "$assertion_status"
@@ -1593,6 +1816,7 @@ run_worker_tests() {
   run_case "worker refuses a positional token" test_worker_rejects_positional_token
   run_case "kill_tree escalates to KILL for a tree that ignores TERM" test_kill_tree_escalates_to_kill_for_ignored_term
   run_case "429 probing then success uses probe and keepalive intervals" test_worker_429_then_success_uses_both_intervals
+  run_case "pool worker labels the third pool as Gemini" test_worker_supports_gemini_pool_label
   run_case "Claude and GPT notifications remain independent" test_dual_pool_notifications_are_independent
   run_case "429 during keepalive returns only that pool to probing" test_worker_keepalive_429_returns_to_probing
   run_case "retryable failure keeps the current keepalive phase" test_worker_retryable_keeps_keepalive_phase
@@ -1792,14 +2016,15 @@ test_relay_payload_is_allowlisted_and_secret_free() {
   local output status body
   output="$(PATH="$ACTIONS_TEST_DIR/bin:$PATH" GITHUB_TOKEN='github-test-token' \
     GITHUB_REPOSITORY='owner/repo' GITHUB_REF_NAME='main' ANYROUTER_TOKENS='sk-ant-never-relay' \
-    dispatch_relay probing keepalive claude-test gpt-test false true chain-7 123 2>&1)"
+    dispatch_relay probing keepalive config_error claude-test gpt-test gemini-test \
+    false true false chain-7 123 2>&1)"
   status=$?
   body="$(awk -F'|' '/\/dispatches/ {print $3}' "$CURL_LOG")"
   [ "$status" -eq 0 ] && python - "$body" <<'PY'
 import json, sys
 payload = json.loads(sys.argv[1])
 assert set(payload) == {"ref", "inputs"}
-assert set(payload["inputs"]) == {"mode", "claude_phase", "gpt_phase", "claude_model", "gpt_model", "claude_notified", "gpt_notified", "chain_id", "chain_started_epoch"}
+assert set(payload["inputs"]) == {"mode", "claude_phase", "gpt_phase", "gemini_phase", "claude_model", "gpt_model", "gemini_model", "claude_notified", "gpt_notified", "gemini_notified", "chain_id", "chain_started_epoch"}
 assert payload["inputs"]["mode"] == "relay"
 assert "token" not in json.dumps(payload).lower()
 PY
@@ -1875,12 +2100,15 @@ if [ "$#" -ge 5 ]; then model="$4"; state_file="$5"; else model="$3"; state_file
 [ "${MAX_ITERATIONS:-}" = 1 ] || exit 7
 printf '%s\n' "$pool" >> "$DUAL_CALLS"
 printf '%s|%s\n' "$pool" "$model" >> "$DUAL_TEST_DIR/worker.models"
-printf '%s|ANYROUTER_TOKEN=%s|ANYROUTER_TOKENS=%s|GITHUB_TOKEN=%s|QQ_EMAIL=%s|QQ_SMTP_AUTH_CODE=%s\n' \
+printf '%s|ANYROUTER_TOKEN=%s|ANYROUTER_TOKENS=%s|GITHUB_TOKEN=%s|QQ_EMAIL=%s|QQ_SMTP_AUTH_CODE=%s|TG_BOT_TOKEN=%s|TG_CHAT_ID=%s\n' \
   "$pool" "${ANYROUTER_TOKEN+x}" "${ANYROUTER_TOKENS+x}" "${GITHUB_TOKEN+x}" \
-  "${QQ_EMAIL+x}" "${QQ_SMTP_AUTH_CODE+x}" >> "$DUAL_TEST_DIR/worker.env"
+  "${QQ_EMAIL+x}" "${QQ_SMTP_AUTH_CODE+x}" "${TG_BOT_TOKEN+x}" "${TG_CHAT_ID+x}" >> "$DUAL_TEST_DIR/worker.env"
 : > "$DUAL_TEST_DIR/$pool.started"
-other=claude
-[ "$pool" = claude ] && other=gpt
+case "$pool" in
+  claude) other=gpt ;;
+  gpt) other=gemini ;;
+  *) other=claude ;;
+esac
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
   [ -e "$DUAL_TEST_DIR/$other.started" ] && break
   /usr/bin/sleep 0.05
@@ -1922,17 +2150,19 @@ case " $* " in *' -d '*) printf '%s\n' "$path" > "$DUAL_TEST_DIR/state-dir.path"
 printf '%s\n' "$path"
 SH
   chmod +x "$DUAL_TEST_DIR/bin/ignoring-worker" "$DUAL_TEST_DIR/bin/mktemp"
-  local coordinator_pid='' claude_pid='' claude_child='' gpt_pid='' gpt_child='' state_dir=''
+  local coordinator_pid='' claude_pid='' claude_child='' gpt_pid='' gpt_child='' gemini_pid='' gemini_child='' state_dir=''
   local ready=false exited=false status=0
   PATH="$DUAL_TEST_DIR/bin:$PATH" TMPDIR="$DUAL_TEST_DIR/tmp" SKIP_STOP_CHECK=true \
     ANYROUTER_TOKENS='sk-ant-test-only' ANYROUTER_CLAUDE_MODEL='claude-test' \
-    ANYROUTER_GPT_MODEL='gpt-test' POOL_WORKER_COMMAND="$DUAL_TEST_DIR/bin/ignoring-worker" \
+    ANYROUTER_GPT_MODEL='gpt-test' ANYROUTER_GEMINI_MODEL='gemini-test' \
+    POOL_WORKER_COMMAND="$DUAL_TEST_DIR/bin/ignoring-worker" \
     MAX_DURATION_SEC=60 bash "$ROOT_DIR/scripts/run-dual-pool.sh" --mode start --once \
     >"$DUAL_TEST_DIR/coordinator.out" 2>&1 &
   coordinator_pid=$!
   for _ in {1..40}; do
     if [ -s "$DUAL_TEST_DIR/claude.worker.pid" ] && [ -s "$DUAL_TEST_DIR/claude.child.pid" ] &&
       [ -s "$DUAL_TEST_DIR/gpt.worker.pid" ] && [ -s "$DUAL_TEST_DIR/gpt.child.pid" ] &&
+      [ -s "$DUAL_TEST_DIR/gemini.worker.pid" ] && [ -s "$DUAL_TEST_DIR/gemini.child.pid" ] &&
       [ -s "$DUAL_TEST_DIR/state-dir.path" ]; then
       ready=true
       break
@@ -1943,13 +2173,16 @@ SH
   claude_child="$(cat "$DUAL_TEST_DIR/claude.child.pid" 2>/dev/null || true)"
   gpt_pid="$(cat "$DUAL_TEST_DIR/gpt.worker.pid" 2>/dev/null || true)"
   gpt_child="$(cat "$DUAL_TEST_DIR/gpt.child.pid" 2>/dev/null || true)"
+  gemini_pid="$(cat "$DUAL_TEST_DIR/gemini.worker.pid" 2>/dev/null || true)"
+  gemini_child="$(cat "$DUAL_TEST_DIR/gemini.child.pid" 2>/dev/null || true)"
   state_dir="$(cat "$DUAL_TEST_DIR/state-dir.path" 2>/dev/null || true)"
   [ "$ready" = true ] && [ -n "$state_dir" ] || status=125
   if [ "$status" -eq 0 ]; then kill -TERM "$coordinator_pid" 2>/dev/null || true; fi
   for _ in {1..50}; do
     if ! kill -0 "$coordinator_pid" 2>/dev/null && ! kill -0 "$claude_pid" 2>/dev/null &&
       ! kill -0 "$claude_child" 2>/dev/null && ! kill -0 "$gpt_pid" 2>/dev/null &&
-      ! kill -0 "$gpt_child" 2>/dev/null; then
+      ! kill -0 "$gpt_child" 2>/dev/null && ! kill -0 "$gemini_pid" 2>/dev/null &&
+      ! kill -0 "$gemini_child" 2>/dev/null; then
       exited=true
       break
     fi
@@ -1959,9 +2192,11 @@ SH
   [ "$exited" = false ] || wait "$coordinator_pid" 2>/dev/null || true
   [ "$status" -eq 0 ] && [ ! -e "$state_dir" ] &&
     ! kill -0 "$claude_pid" 2>/dev/null && ! kill -0 "$claude_child" 2>/dev/null &&
-    ! kill -0 "$gpt_pid" 2>/dev/null && ! kill -0 "$gpt_child" 2>/dev/null
+    ! kill -0 "$gpt_pid" 2>/dev/null && ! kill -0 "$gpt_child" 2>/dev/null &&
+    ! kill -0 "$gemini_pid" 2>/dev/null && ! kill -0 "$gemini_child" 2>/dev/null
   local assertion_status=$?
-  kill -KILL "$coordinator_pid" "$claude_pid" "$claude_child" "$gpt_pid" "$gpt_child" 2>/dev/null || true
+  kill -KILL "$coordinator_pid" "$claude_pid" "$claude_child" "$gpt_pid" "$gpt_child" \
+    "$gemini_pid" "$gemini_child" 2>/dev/null || true
   wait "$coordinator_pid" 2>/dev/null || true
   rm -rf "$DUAL_TEST_DIR"
   return "$assertion_status"
@@ -1976,12 +2211,14 @@ setup_formal_dual_fixture() {
   cat > "$FORMAL_TEST_DIR/bin/curl" <<'SH'
 #!/usr/bin/env bash
 output_file=''
+write_out=''
+payload_file=''
 url=''
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --config|-K|-H|--header|--connect-timeout|--max-time|--write-out|-w) shift 2 ;;
     --output|-o) output_file="$2"; shift 2 ;;
-    --data-binary) shift 2 ;;
+    --data-binary) payload_file="${2#@}"; shift 2 ;;
     --silent|--show-error|--fail|--location) shift ;;
     *) url="$1"; shift ;;
   esac
@@ -1990,6 +2227,12 @@ case "$url" in
   */models)
     printf 'models\n' >> "$FORMAL_REQUESTS"
     if [ -n "$output_file" ]; then cp "$FORMAL_MODELS" "$output_file"; else cat "$FORMAL_MODELS"; fi
+    ;;
+  */chat/completions)
+    model="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["model"])' "$payload_file")"
+    printf 'gemini:%s\n' "$model" >> "$FORMAL_REQUESTS"
+    printf '%s' '{"choices":[{"message":{"content":"safe response"}}]}' > "$output_file"
+    printf '200'
     ;;
   *) exit 97 ;;
 esac
@@ -2028,6 +2271,7 @@ SH
 run_formal_dual() {
   PATH="$FORMAL_TEST_DIR/bin:$PATH" SKIP_STOP_CHECK=true \
     ANYROUTER_TOKENS='sk-ant-formal-test' SLEEP_COMMAND=true \
+    ANYROUTER_GEMINI_MODEL='gemini-2.5-pro' \
     PROBE_MIN_SEC=0 PROBE_MAX_SEC=0 KEEPALIVE_MIN_SEC=0 KEEPALIVE_MAX_SEC=0 \
     MAX_DURATION_SEC=30 EMAIL_LOG="$FORMAL_TEST_DIR/email.log" \
     bash "$ROOT_DIR/scripts/run-dual-pool.sh" "$@"
@@ -2149,16 +2393,17 @@ test_start_precheck_outputs_are_reused_by_the_run_step() {
   return "$assertion_status"
 }
 
-test_once_starts_two_pool_workers_in_parallel_without_relay() {
+test_once_starts_three_pool_workers_in_parallel_without_relay() {
   setup_dual_pool_fixture || return
   local output status
   output="$(PATH="$DUAL_TEST_DIR/bin:$PATH" ANYROUTER_TOKENS='sk-ant-test-only' \
-    ANYROUTER_CLAUDE_MODEL='claude-test' ANYROUTER_GPT_MODEL='gpt-test' \
+    ANYROUTER_CLAUDE_MODEL='claude-test' ANYROUTER_GPT_MODEL='gpt-test' ANYROUTER_GEMINI_MODEL='gemini-test' \
     POOL_WORKER_COMMAND="$DUAL_TEST_DIR/bin/fake-worker" MAX_DURATION_SEC=5 \
     bash "$ROOT_DIR/scripts/run-dual-pool.sh" --mode start --once 2>&1)"
   status=$?
-  [ "$status" -eq 0 ] && assert_eq 2 "$(wc -l < "$DUAL_CALLS")" &&
+  [ "$status" -eq 0 ] && assert_eq 3 "$(wc -l < "$DUAL_CALLS")" &&
     grep -q '^claude$' "$DUAL_CALLS" && grep -q '^gpt$' "$DUAL_CALLS" &&
+    grep -q '^gemini$' "$DUAL_CALLS" &&
     [ ! -e "$DUAL_TEST_DIR/unexpected-curl.log" ] &&
     assert_not_contains "$output" 'sk-ant-test-only'
   local assertion_status=$?
@@ -2171,22 +2416,23 @@ test_formal_workers_receive_only_secrets_they_need() {
   local output status
   output="$(PATH="$DUAL_TEST_DIR/bin:$PATH" ANYROUTER_TOKENS='sk-ant-test-only' \
     GITHUB_TOKEN='github-test-token' QQ_EMAIL=present QQ_SMTP_AUTH_CODE=present \
-    ANYROUTER_CLAUDE_MODEL='claude-test' ANYROUTER_GPT_MODEL='gpt-test' \
+    TG_BOT_TOKEN=present TG_CHAT_ID=present \
+    ANYROUTER_CLAUDE_MODEL='claude-test' ANYROUTER_GPT_MODEL='gpt-test' ANYROUTER_GEMINI_MODEL='gemini-test' \
     POOL_WORKER_COMMAND="$DUAL_TEST_DIR/bin/fake-worker" MAX_DURATION_SEC=5 SKIP_STOP_CHECK=true \
     bash "$ROOT_DIR/scripts/run-dual-pool.sh" --mode start --once 2>&1)"
   status=$?
-  [ "$status" -eq 0 ] && assert_eq 2 "$(grep -c 'ANYROUTER_TOKEN=x|ANYROUTER_TOKENS=|GITHUB_TOKEN=|QQ_EMAIL=x|QQ_SMTP_AUTH_CODE=x$' "$DUAL_TEST_DIR/worker.env")" &&
+  [ "$status" -eq 0 ] && assert_eq 3 "$(grep -c 'ANYROUTER_TOKEN=x|ANYROUTER_TOKENS=|GITHUB_TOKEN=|QQ_EMAIL=x|QQ_SMTP_AUTH_CODE=x|TG_BOT_TOKEN=x|TG_CHAT_ID=x$' "$DUAL_TEST_DIR/worker.env")" &&
     assert_not_contains "$output" 'sk-ant-test-only' && assert_not_contains "$output" 'github-test-token'
   local assertion_status=$?
   rm -rf "$DUAL_TEST_DIR"
   return "$assertion_status"
 }
 
-test_two_config_errors_end_without_relay() {
+test_three_config_errors_end_without_relay() {
   setup_dual_pool_fixture || return
   local output status
   output="$(PATH="$DUAL_TEST_DIR/bin:$PATH" ANYROUTER_TOKENS='sk-ant-test-only' \
-    ANYROUTER_CLAUDE_MODEL='claude-test' ANYROUTER_GPT_MODEL='gpt-test' \
+    ANYROUTER_CLAUDE_MODEL='claude-test' ANYROUTER_GPT_MODEL='gpt-test' ANYROUTER_GEMINI_MODEL='gemini-test' \
     POOL_WORKER_COMMAND="$DUAL_TEST_DIR/bin/config-error-worker" MAX_DURATION_SEC=5 \
     STOP_MARKER_FILE="$DUAL_TEST_DIR/no-stop.json" \
     GITHUB_TOKEN='github-test-token' GITHUB_REPOSITORY='owner/repo' GITHUB_REF_NAME='main' \
@@ -2243,6 +2489,7 @@ test_workflows_enforce_stop_and_secret_boundaries() {
     grep -q 'https://anyrouter.top/v1' "$workflow" &&
     grep -q 'ANYROUTER_CLAUDE_MODEL' "$workflow" &&
     grep -q 'ANYROUTER_GPT_MODEL' "$workflow" &&
+    grep -q 'ANYROUTER_GEMINI_MODEL' "$workflow" &&
     grep -q 'npm install -g @openai/codex' "$workflow" &&
     grep -q 'codex --version' "$workflow" &&
     python - "$workflow" <<'PY'
@@ -2253,7 +2500,7 @@ assert "secrets." not in stop
 lines = text.splitlines()
 secret_lines = [i for i, line in enumerate(lines) if "secrets." in line]
 assert secret_lines
-assert all(re.match(r"^ {10}(ANYROUTER_TOKENS|QQ_EMAIL|QQ_SMTP_AUTH_CODE):", lines[i]) for i in secret_lines)
+assert all(re.match(r"^ {10}(ANYROUTER_TOKENS|QQ_EMAIL|QQ_SMTP_AUTH_CODE|TG_BOT_TOKEN|TG_CHAT_ID):", lines[i]) for i in secret_lines)
 marker_i = next(i for i, line in enumerate(lines) if "Check stop marker" in line)
 install_i = next(i for i, line in enumerate(lines) if "Install Claude" in line)
 codex_i = next(i for i, line in enumerate(lines) if "Install Codex" in line)
@@ -2344,6 +2591,7 @@ test_once_and_legacy_workflows_use_new_entrypoints() {
     grep -q 'run-dual-pool.sh.*--once' "$once" &&
     grep -q 'ANYROUTER_CLAUDE_MODEL' "$once" &&
     grep -q 'ANYROUTER_GPT_MODEL' "$once" &&
+    grep -q 'ANYROUTER_GEMINI_MODEL' "$once" &&
     grep -q 'npm install -g @openai/codex' "$once" &&
     grep -q 'codex --version' "$once" &&
     python - "$once" <<'PY'
@@ -2397,7 +2645,10 @@ test_readme_and_env_describe_dual_pool_controls() {
   grep -q 'ANYROUTER_BASE_URL="https://anyrouter.top/v1"' "$ROOT_DIR/.env.example" &&
     grep -q 'ANYROUTER_CLAUDE_MODEL' "$ROOT_DIR/.env.example" &&
     grep -q 'ANYROUTER_GPT_MODEL' "$ROOT_DIR/.env.example" &&
+    grep -q 'ANYROUTER_GEMINI_MODEL' "$ROOT_DIR/.env.example" &&
     grep -q 'ANYROUTER_KEEPALIVE_SEC' "$ROOT_DIR/.env.example" &&
+    grep -q 'TG_BOT_TOKEN' "$ROOT_DIR/.env.example" &&
+    grep -q 'TG_CHAT_ID' "$ROOT_DIR/.env.example" &&
     grep -Fq 'opus[1m]' "$ROOT_DIR/.env.example" &&
     grep -q '3.*10.*秒' "$ROOT_DIR/README.md" &&
     grep -q '180.*300.*秒' "$ROOT_DIR/README.md" &&
@@ -2410,6 +2661,8 @@ test_readme_and_env_describe_dual_pool_controls() {
     grep -q 'Claude Code CLI' "$ROOT_DIR/README.md" &&
     grep -q 'Codex CLI' "$ROOT_DIR/README.md" &&
     grep -q 'Responses' "$ROOT_DIR/README.md" &&
+    grep -q 'Gemini' "$ROOT_DIR/README.md" &&
+    grep -q 'Telegram' "$ROOT_DIR/README.md" &&
     grep -Fq 'opus[1m]' "$ROOT_DIR/README.md" &&
     grep -Fq 'ANTHROPIC_DEFAULT_OPUS_MODEL' "$ROOT_DIR/README.md" &&
     grep -q 'CLI退出码' "$ROOT_DIR/README.md" &&
@@ -2422,8 +2675,10 @@ test_workflows_use_approved_endpoint_and_keepalive_variable() {
   local workflow
   for workflow in keepalive.yml keepalive-once.yml; do
     grep -q 'https://anyrouter.top/v1' "$ROOT_DIR/.github/workflows/$workflow" &&
-      grep -q 'KEEPALIVE_SEC: ${{ vars.ANYROUTER_KEEPALIVE_SEC }}' "$ROOT_DIR/.github/workflows/$workflow" || return
+      grep -Fq "KEEPALIVE_SEC: \${{ vars.ANYROUTER_KEEPALIVE_SEC || '2' }}" "$ROOT_DIR/.github/workflows/$workflow" || return
   done
+  grep -Fq 'PROBE_MIN_SEC: ${{ vars.ANYROUTER_PROBE_MIN_SEC || '\''2'\'' }}' "$ROOT_DIR/.github/workflows/keepalive.yml" &&
+    grep -Fq 'PROBE_MAX_SEC: ${{ vars.ANYROUTER_PROBE_MAX_SEC || '\''2'\'' }}' "$ROOT_DIR/.github/workflows/keepalive.yml"
 }
 
 run_relay_tests() {
@@ -2440,10 +2695,10 @@ run_relay_tests() {
   run_case "stopped relay exits before workers and token use" test_stopped_relay_exits_before_workers_or_token_use
   run_case "relay rejects a missing or invalid chain epoch" test_relay_requires_a_valid_inherited_epoch
   run_case "start precheck outputs are reused by the formal run step" test_start_precheck_outputs_are_reused_by_the_run_step
-  run_case "once mode starts both pool workers concurrently and never relays" test_once_starts_two_pool_workers_in_parallel_without_relay
-  run_case "coordinator force-kills both ignored worker trees and removes state" test_coordinator_force_kills_both_worker_trees_and_state_dir
-  run_case "pool workers receive only the single Anyrouter token plus mail credentials" test_formal_workers_receive_only_secrets_they_need
-  run_case "two config_error pools finish instead of relaying forever" test_two_config_errors_end_without_relay
+  run_case "once mode starts all three pool workers concurrently and never relays" test_once_starts_three_pool_workers_in_parallel_without_relay
+  run_case "coordinator force-kills all ignored worker trees and removes state" test_coordinator_force_kills_both_worker_trees_and_state_dir
+  run_case "pool workers receive only the single Anyrouter token plus notification credentials" test_formal_workers_receive_only_secrets_they_need
+  run_case "three config_error pools finish instead of relaying forever" test_three_config_errors_end_without_relay
   run_case "model discovery failures send safe per-pool configuration notifications" test_model_discovery_failures_send_safe_config_notifications
   run_case "formal coordinator falls back across fresh discovered candidates" test_formal_fresh_discovery_falls_back_to_next_candidate
   run_case "formal coordinator rediscovery replaces a stale inherited relay model" test_formal_relay_rediscovery_replaces_stale_inherited_model

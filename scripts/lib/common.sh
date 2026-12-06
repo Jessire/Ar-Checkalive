@@ -125,7 +125,7 @@ send_email_safe() (
     "$QQ_EMAIL" "$QQ_SMTP_AUTH_CODE" "$QQ_EMAIL" "$QQ_EMAIL" "$mail_file" > "$curl_config"
   set +e
   env -u GITHUB_TOKEN -u ANYROUTER_TOKEN -u ANYROUTER_TOKENS \
-    -u QQ_EMAIL -u QQ_SMTP_AUTH_CODE \
+    -u QQ_EMAIL -u QQ_SMTP_AUTH_CODE -u TG_BOT_TOKEN -u TG_CHAT_ID \
     timeout --kill-after=1 "$((max_time + 2))" \
     curl --silent --show-error --ssl-reqd --fail \
       --connect-timeout "$connect_timeout" --max-time "$max_time" \
@@ -138,3 +138,63 @@ send_email_safe() (
   set -e
   return "$curl_status"
 )
+
+# send_telegram_safe SUBJECT BODY
+# 未配置 TG_BOT_TOKEN / TG_CHAT_ID 时静默跳过。
+# Bot Token 只写进 curl --config 文件，请求 URL 不进入 argv / ps。
+send_telegram_safe() (
+  local subject="${1:-}" body="${2:-}" payload_file curl_config curl_pid='' curl_status=0
+  local connect_timeout="${TG_CONNECT_TIMEOUT_SEC:-15}" max_time="${TG_MAX_TIME_SEC:-30}"
+  if [ -z "${TG_BOT_TOKEN:-}" ] || [ -z "${TG_CHAT_ID:-}" ]; then
+    return 0
+  fi
+  if ! [[ "$TG_CHAT_ID" =~ ^-?[0-9]+$ ]]; then
+    printf '%s\n' 'TG_CHAT_ID 无效' >&2
+    return 2
+  fi
+  [[ "$connect_timeout" =~ ^[1-9][0-9]*$ && "$max_time" =~ ^[1-9][0-9]*$ ]] || {
+    printf '%s\n' 'Telegram 超时设置无效' >&2
+    return 2
+  }
+  umask 077
+  payload_file="$(mktemp)"
+  curl_config="$(mktemp)"
+  if [ -n "${TEST_TEMP_PATH_LOG:-}" ]; then printf '%s\n' "$payload_file" "$curl_config" >> "$TEST_TEMP_PATH_LOG"; fi
+  trap 'rm -f "$payload_file" "$curl_config"' EXIT
+  trap 'trap - TERM INT; kill_tree "$curl_pid"; rm -f "$payload_file" "$curl_config"; exit 143' TERM INT
+  # chat_id 用字符串形式写入，避免部分机器人把超大数字当 float 丢精度。
+  "$(py)" - "$subject" "$body" "$TG_CHAT_ID" "$payload_file" <<'PY'
+import json, sys
+
+subject, body, chat_id, destination = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+text = subject if not body else f"{subject}\n\n{body}"
+payload = {"chat_id": chat_id, "text": text, "disable_web_page_preview": True}
+with open(destination, "w", encoding="utf-8") as handle:
+    json.dump(payload, handle, ensure_ascii=False)
+PY
+  printf 'url = "https://api.telegram.org/bot%s/sendMessage"\nheader = "Content-Type: application/json"\n' \
+    "$TG_BOT_TOKEN" > "$curl_config"
+  set +e
+  env -u GITHUB_TOKEN -u ANYROUTER_TOKEN -u ANYROUTER_TOKENS \
+    -u QQ_EMAIL -u QQ_SMTP_AUTH_CODE -u TG_BOT_TOKEN -u TG_CHAT_ID \
+    timeout --kill-after=1 "$((max_time + 2))" \
+    curl --silent --show-error --fail \
+      --connect-timeout "$connect_timeout" --max-time "$max_time" \
+      --config "$curl_config" \
+      --data-binary "@$payload_file" >/dev/null 2>&1 &
+  curl_pid=$!
+  wait "$curl_pid" || curl_status=$?
+  curl_pid=''
+  set -e
+  return "$curl_status"
+)
+
+# 同时走 Telegram 和 QQ 邮件，任一渠道未配置就跳过该渠道。
+send_notify_safe() {
+  local subject="${1:-}" body="${2:-}" telegram_status=0 email_status=0
+  send_telegram_safe "$subject" "$body" || telegram_status=$?
+  send_email_safe "$subject" "$body" || email_status=$?
+  [ "$telegram_status" -eq 0 ] || return "$telegram_status"
+  [ "$email_status" -eq 0 ] || return "$email_status"
+  return 0
+}

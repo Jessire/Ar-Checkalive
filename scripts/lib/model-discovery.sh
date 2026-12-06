@@ -19,7 +19,7 @@ discover_models() (
   local python_bin curl_config='' response_file='' curl_pid='' status=0
   trap 'rm -f "$curl_config" "$response_file"' EXIT
   trap 'trap - TERM INT; kill_tree "$curl_pid"; rm -f "$curl_config" "$response_file"; exit 143' TERM INT
-  case "$family" in claude|gpt) ;; *) return 2 ;; esac
+  case "$family" in claude|gpt|gemini) ;; *) return 2 ;; esac
   if [[ "$selector" == *'['* || "$selector" =~ ^(claude|gpt)- ]]; then
     printf '%s\n' "$selector"
     return 0
@@ -30,7 +30,7 @@ discover_models() (
   if [ -n "${TEST_TEMP_PATH_LOG:-}" ]; then printf '%s\n' "$curl_config" "$response_file" >> "$TEST_TEMP_PATH_LOG"; fi
   printf 'header = "Authorization: Bearer %s"\n' "$token" > "$curl_config"
   set +e
-  env -u GITHUB_TOKEN -u QQ_EMAIL -u QQ_SMTP_AUTH_CODE \
+  env -u GITHUB_TOKEN -u QQ_EMAIL -u QQ_SMTP_AUTH_CODE -u TG_BOT_TOKEN -u TG_CHAT_ID \
     -u ANYROUTER_TOKEN -u ANYROUTER_TOKENS \
     curl --silent --show-error --fail --max-time 20 \
       --config "$curl_config" \
@@ -48,7 +48,10 @@ discover_models() (
 import json, re, sys
 
 family, selector, response_path = sys.argv[1], sys.argv[2].strip(), sys.argv[3]
-excluded = ("embedding", "image", "audio", "tts", "transcribe", "realtime")
+excluded = (
+    "embedding", "image", "audio", "tts", "transcribe", "realtime",
+    "moderation", "rerank", "ocr",
+)
 unstable = ("preview", "beta", "experimental")
 try:
     with open(response_path, encoding="utf-8") as handle:
@@ -78,6 +81,12 @@ for model_id in ids:
         continue
     if family == "gpt" and not lower.startswith("gpt-"):
         continue
+    if family == "gemini":
+        if lower.startswith("claude-") or lower.startswith("gpt-"):
+            continue
+        wants_gemini = not tokens or any("gemini" in token for token in tokens)
+        if wants_gemini and "gemini" not in lower:
+            continue
     if tokens and not all(t in squash(model_id) for t in tokens):
         continue
     candidates.append(model_id)
@@ -94,8 +103,17 @@ def rank(model_id):
         tier = 4 if "fable" in lower else 3 if "opus" in lower else 2 if "sonnet" in lower else 1 if "haiku" in lower else 0
     elif not any(word in lower for word in ("mini", "nano")):
         tier = 1
+    if family == "gemini":
+        tier = (
+            3 if "gemini" in lower
+            else 2 if any(word in lower for word in ("deepseek", "qwen", "glm", "kimi", "grok"))
+            else 1 if any(word in lower for word in ("llama", "mistral", "mixtral"))
+            else 0
+        )
     # 有 selector 时 tier 优先（"5.5" 要选 opus 而不是 haiku）；无 selector 时版本号优先。
     if tokens:
+        return (not any(word in lower for word in unstable), tier, numbers, max(dates, default=0), lower)
+    if family == "gemini":
         return (not any(word in lower for word in unstable), tier, numbers, max(dates, default=0), lower)
     return (not any(word in lower for word in unstable), numbers, max(dates, default=0), tier, lower)
 

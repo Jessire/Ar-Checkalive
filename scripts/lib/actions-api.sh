@@ -34,6 +34,7 @@ github_curl() (
   printf 'header = "Authorization: Bearer %s"\nheader = "Accept: application/vnd.github+json"\nheader = "X-GitHub-Api-Version: 2022-11-28"\n' \
     "$GITHUB_TOKEN" > "$curl_config"
   env -u ANYROUTER_TOKEN -u ANYROUTER_TOKENS -u QQ_EMAIL -u QQ_SMTP_AUTH_CODE \
+    -u TG_BOT_TOKEN -u TG_CHAT_ID \
     timeout --kill-after=1 "$((max_time + 2))" \
     curl --silent --show-error --fail --location \
     --connect-timeout "$connect_timeout" --max-time "$max_time" \
@@ -202,20 +203,23 @@ cancel_active_workflow_runs() (
 )
 
 dispatch_relay() {
-  local claude_phase="$1" gpt_phase="$2" claude_model="$3" gpt_model="$4"
-  local claude_notified="$5" gpt_notified="$6" chain_id="$7" chain_started_epoch="$8"
+  local claude_phase="$1" gpt_phase="$2" gemini_phase="$3"
+  local claude_model="$4" gpt_model="$5" gemini_model="$6"
+  local claude_notified="$7" gpt_notified="$8" gemini_notified="$9"
+  local chain_id="${10}" chain_started_epoch="${11}"
   local value payload
-  for value in "$claude_phase" "$gpt_phase"; do
+  for value in "$claude_phase" "$gpt_phase" "$gemini_phase"; do
     case "$value" in probing|keepalive|config_error|done) ;; *) return 2 ;; esac
   done
-  for value in "$claude_notified" "$gpt_notified"; do
+  for value in "$claude_notified" "$gpt_notified" "$gemini_notified"; do
     case "$value" in true|false) ;; *) return 2 ;; esac
   done
   [[ "$chain_started_epoch" =~ ^[0-9]+$ ]] || return 2
-  [[ "$claude_model$gpt_model$chain_id" != *$'\n'* ]] || return 2
+  [[ "$claude_model$gpt_model$gemini_model$chain_id" != *$'\n'* ]] || return 2
   require_github_api
-  payload="$("$(py)" - "$GITHUB_REF_NAME" "$claude_phase" "$gpt_phase" "$claude_model" "$gpt_model" \
-    "$claude_notified" "$gpt_notified" "$chain_id" "$chain_started_epoch" <<'PY'
+  payload="$("$(py)" - "$GITHUB_REF_NAME" "$claude_phase" "$gpt_phase" "$gemini_phase" \
+    "$claude_model" "$gpt_model" "$gemini_model" \
+    "$claude_notified" "$gpt_notified" "$gemini_notified" "$chain_id" "$chain_started_epoch" <<'PY'
 import json, sys
 
 values = sys.argv[1:]
@@ -225,12 +229,15 @@ payload = {
         "mode": "relay",
         "claude_phase": values[1],
         "gpt_phase": values[2],
-        "claude_model": values[3],
-        "gpt_model": values[4],
-        "claude_notified": values[5],
-        "gpt_notified": values[6],
-        "chain_id": values[7],
-        "chain_started_epoch": values[8],
+        "gemini_phase": values[3],
+        "claude_model": values[4],
+        "gpt_model": values[5],
+        "gemini_model": values[6],
+        "claude_notified": values[7],
+        "gpt_notified": values[8],
+        "gemini_notified": values[9],
+        "chain_id": values[10],
+        "chain_started_epoch": values[11],
     },
 }
 print(json.dumps(payload, separators=(",", ":")))

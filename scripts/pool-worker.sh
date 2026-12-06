@@ -18,7 +18,7 @@ token="$ANYROUTER_TOKEN"
 base_url="$(normalize_base_url "$2")"
 model="$3"
 state_file="$4"
-case "$pool" in claude|gpt) ;; *) printf 'Unknown pool\n' >&2; exit 2 ;; esac
+case "$pool" in claude|gpt|gemini) ;; *) printf 'Unknown pool\n' >&2; exit 2 ;; esac
 
 PROBE_MIN_SEC="${PROBE_MIN_SEC:-3}"
 PROBE_MAX_SEC="${PROBE_MAX_SEC:-10}"
@@ -59,7 +59,7 @@ mapfile -t prompts < <(awk 'NF && $0 !~ /^[[:space:]]*#/' "$PROMPTS_FILE")
 [ "${#prompts[@]}" -gt 0 ] || { printf 'Prompt file has no usable entries\n' >&2; exit 2; }
 
 # ---------- 中文映射表：只用于人看的日志/邮件，state 文件和 relay 仍用英文 ----------
-declare -A POOL_CN=([claude]='Claude池' [gpt]='GPT池')
+declare -A POOL_CN=([claude]='Claude池' [gpt]='GPT池' [gemini]='Gemini池')
 declare -A PHASE_CN=([probing]='探测中' [keepalive]='保活中' [config_error]='配置错误' [stopped]='已停止' [done]='已完成')
 declare -A STATUS_CN=([success]='成功' [rate_limited]='限流' [retryable]='可重试' [invalid]='无效')
 declare -A MESSAGE_CN=(
@@ -109,7 +109,8 @@ discover_candidate_list() {
   local candidate_output status=0
   set +e
   if [ -n "$MODEL_DISCOVERY_COMMAND" ]; then
-    candidate_output="$(env -u GITHUB_TOKEN -u QQ_EMAIL -u QQ_SMTP_AUTH_CODE -u ANYROUTER_TOKENS \
+    candidate_output="$(env -u GITHUB_TOKEN -u QQ_EMAIL -u QQ_SMTP_AUTH_CODE \
+      -u TG_BOT_TOKEN -u TG_CHAT_ID -u ANYROUTER_TOKENS \
       ANYROUTER_TOKEN="$token" "$MODEL_DISCOVERY_COMMAND" "$pool" "$base_url" "$MODEL_OVERRIDE" 2>/dev/null)"
   else
     candidate_output="$(discover_models "$pool" "$base_url" "$token" "$MODEL_OVERRIDE" 2>/dev/null)"
@@ -238,8 +239,8 @@ Actions：$(actions_url)"
       ;;
     *) return 2 ;;
   esac
-  if ! send_email_safe "$subject" "$body"; then
-    printf '[%s] 通知邮件发送失败\n' "$pool_cn" >&2
+  if ! send_notify_safe "$subject" "$body"; then
+    printf '[%s] 通知发送失败\n' "$pool_cn" >&2
   fi
 }
 
@@ -269,7 +270,8 @@ while :; do
   prompt="${prompts[RANDOM % ${#prompts[@]}]}"
   adapter_exit=0
   : > "$adapter_result_file"
-  env -u GITHUB_TOKEN -u QQ_EMAIL -u QQ_SMTP_AUTH_CODE -u ANYROUTER_TOKENS \
+  env -u GITHUB_TOKEN -u QQ_EMAIL -u QQ_SMTP_AUTH_CODE -u TG_BOT_TOKEN -u TG_CHAT_ID \
+    -u ANYROUTER_TOKENS \
     ANYROUTER_TOKEN="$token" bash "$ADAPTER_COMMAND" "$base_url" "$model" "$prompt" >"$adapter_result_file" 2>&1 &
   adapter_pid=$!
   wait "$adapter_pid" || adapter_exit=$?

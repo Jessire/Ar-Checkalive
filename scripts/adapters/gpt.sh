@@ -53,7 +53,7 @@ stream_max_retries = 0
 TOML
 
 set +e
-env -u GITHUB_TOKEN -u QQ_EMAIL -u QQ_SMTP_AUTH_CODE \
+env -u GITHUB_TOKEN -u QQ_EMAIL -u QQ_SMTP_AUTH_CODE -u TG_BOT_TOKEN -u TG_CHAT_ID \
   -u ANYROUTER_TOKEN -u ANYROUTER_TOKENS \
   HOME="$isolated_home" USERPROFILE="$isolated_home" \
   XDG_CONFIG_HOME="$isolated_home/.config" CODEX_HOME="$isolated_home" \

@@ -1,14 +1,14 @@
 # Checkalive
 
-本项目只面向 GitHub Actions。它使用一个 key，同时维护两个互不通用的请求池：Claude 池和 GPT 池。一个池拿到 429，不代表另一个池也能用，所以两边分别计时、重试、通知和保存阶段。
+本项目只面向 GitHub Actions。它使用一个 key，同时维护三个互不通用的请求池：Claude 池、GPT 池和 Gemini 池。三路分别使用 Anthropic Messages、OpenAI Responses 和 Gemini 兼容的 Chat Completions 协议。一个池拿到 429，不代表其他池也能用，所以三边分别计时、重试、通知和保存阶段。
 
 ## 它会做什么
 
 1. 每天 UTC 18:00（北京时间/新加坡时间次日 02:00）启动；也可以在 Actions 页面手动运行 `start`。
-2. Claude 和 GPT 各自每次请求完成后随机等待 3–10 秒，直到该池成功（探测阶段）。
-3. 某个池成功后发 QQ 邮件提醒"可以使用"，然后按 `XXXXX_KEEPALIVE_SEC` 决定：
+2. Claude、GPT 和 Gemini 各自每次请求完成后随机等待 3–10 秒，直到该池成功（探测阶段）。
+3. 某个池成功后发 Telegram 或 QQ 邮件提醒"可以使用"，然后按 `XXXXX_KEEPALIVE_SEC` 决定：
    - 留空：默认每次 180–300 秒随机保活；
-   - `0`：不保活，该池发完邮件就结束；两池都结束后整条链停止，不再 relay；
+   - `0`：不保活，该池发完通知就结束；三池都结束后整条链停止，不再 relay；
    - `N` 或 `A-B`：固定 N 秒，或 A 到 B 秒随机。
 4. 保活持续到你手动停止；约 4 小时 50 分钟时自动 relay 下一棒，避免 GitHub Actions 的单次时长上限。
 5. relay 只传阶段、模型名、通知标记和链路时间，不传 key、邮箱或 SMTP 授权码。
@@ -20,10 +20,13 @@
 | 名称 | 类型 | 用途 |
 | --- | --- | --- |
 | `AXXX_TOKENS` | Secret | 一个 key；兼容多行格式，只使用第一条非空行 |
+| `TG_BOT_TOKEN` | Secret | 可选，Telegram Bot Token，接收成功和配置错误提醒 |
+| `TG_CHAT_ID` | Secret | 可选，Telegram chat id，例如 `707175014` |
 | `QQ_EMAIL` | Secret | 可选，接收成功和配置错误提醒 |
 | `QQ_SMTP_AUTH_CODE` | Secret | 可选，QQ 邮箱 SMTP 授权码，不是登录密码 |
 | `AXXX_CLAUDE_MODEL` | Variable | 可选；留空使用 `opus[1m]`；支持语义写法，见下 |
 | `AXXX_GPT_MODEL` | Variable | 可选；留空自动选最新 GPT 文本模型；支持语义写法 |
+| `AXXX_GEMINI_MODEL` | Variable | 可选；留空自动选最新 Gemini；支持语义写法 |
 | `AXXX_KEEPALIVE_SEC` | Variable | 可选；保活间隔，见上 |
 
 模型名要放在 **Variables** 而不是 Secrets：Secret 的值会在日志里被打码成 `***`，比如写 `5.5` 会让 `gpt-5.5` 在日志里显示成 `gpt-***`。
@@ -32,14 +35,14 @@
 
 | 写法 | 效果 |
 | --- | --- |
-| 留空 | Claude 用 `opus[1m]`；GPT 从 `/models` 选最新 |
+| 留空 | Claude 用 `opus[1m]`；GPT 从 `/models` 选最新；Gemini 选最新 Gemini |
 | `5.5` | 从 `/models` 找 id 里含 `5.5`（`5-5`、`5.5`、`55` 都算）的模型，Claude 优先 fable > opus > sonnet > haiku，同级取日期最新 |
 | `sonnet 5.5` | 多个关键词须全部命中，例如只要 sonnet 的 5.5 |
 | `fable51` / `fable 5.1` | 只要 fable 5.1；`fable5` 则取 fable 5.x 里最新的 |
 | `claude-opus-5-5-20260301` / `gpt-5.5` | 完整 id，原样使用，不请求 `/models` |
 | `opus[1m]` | Claude Code CLI 别名，原样传给 CLI |
 
-语义写法匹配不到时：Claude 池退回 `opus[1m]` 并在日志中警告；GPT 池进入配置错误并发邮件。
+语义写法匹配不到时：Claude 池退回 `opus[1m]` 并在日志中警告；GPT 池和 Gemini 池进入配置错误并发通知。
 
 ### Claude 的 1M 上下文
 
@@ -56,6 +59,7 @@ AXXX 的 Claude 通道要求 1M 上下文。脚本拿到完整 id（如 `claude-
 
 - Claude 池通过 Claude Code CLI 请求 AXXX，使用临时隔离的 HOME 和配置目录。
 - GPT 池通过 Codex CLI 请求 AXXX 的 Responses 接口。脚本临时生成只含地址、模型名和 `wire_api = "responses"` 的 Codex 配置；key 只放进子进程的 `OPENAI_API_KEY` 环境变量，不写进配置、不放进命令参数。
+- Gemini 池直接用 curl 请求 `/v1/chat/completions` 兼容接口，不安装额外 CLI；key 只写进私有 curl 配置，不进入 argv。
 
 临时目录在每次请求结束或被停止时清理，不会读取或覆盖运行环境原有的 Claude Code / Codex 用户配置。
 
@@ -71,8 +75,8 @@ GitHub Actions 无法自动感知你是否已经在本地开始使用 Anyrouter�
 
 | 工作流 | 用途 |
 | --- | --- |
-| `AXXX Keepalive` | 定时双池探测、保活、relay、`mode=stop` |
-| `AXXX Keepalive (Once)` | 手动各请求一次，不 relay，适合短测 |
+| `AXXX Keepalive` | 定时三池探测、保活、relay、`mode=stop` |
+| `AXXX Keepalive (Once)` | 手动每池请求一次，不 relay，适合短测 |
 
 旧的 legacy 入口（`keepalive.sh`、`run-all.sh`、`monitor-recovery`）已删除。
 
@@ -84,6 +88,7 @@ GitHub Actions 无法自动感知你是否已经在本地开始使用 Anyrouter�
 [Claude池] 阶段=探测中 模型=claude-opus-5-5 状态=限流 HTTP=429 耗时=3秒 CLI退出码=1 原因=容量受限
 [Claude池] 阶段=探测中 下次等待=7秒
 [GPT池] 阶段=保活中 模型=gpt-5.5 状态=成功 HTTP=000 耗时=12秒 CLI退出码=0 原因=收到回复
+[Gemini池] 阶段=探测中 模型=gemini-2.5-pro 状态=成功 HTTP=200 耗时=4秒 CLI退出码=0 原因=收到回复
 ```
 
 | 字段 | 含义 |
@@ -107,7 +112,7 @@ GitHub Actions 无法自动感知你是否已经在本地开始使用 Anyrouter�
 
 内部代码（右列）是 state 文件和 relay 用的英文值，日志只显示中文。Claude 子进程关闭了 CLI 自带重试（`CLAUDE_CODE_MAX_RETRIES=0`），由池 worker 统一控制 3–10 秒的重试节奏。
 
-两个池的状态、通知标记和邮件彼此独立；邮件发送失败只记一条错误，不会回退池状态。
+三个池的状态、通知标记和通知渠道彼此独立；Telegram 或邮件发送失败只记一条错误，不会回退池状态。
 
 ## 安全与本地测试
 

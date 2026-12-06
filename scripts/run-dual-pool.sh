@@ -81,12 +81,15 @@ max_duration="${MAX_DURATION_SEC:-17400}"
 state_dir="$(mktemp -d)"
 claude_state="$state_dir/claude.state"
 gpt_state="$state_dir/gpt.state"
+gemini_state="$state_dir/gemini.state"
 claude_pid=''
 gpt_pid=''
+gemini_pid=''
 
 cleanup() {
   kill_tree "$claude_pid"
   kill_tree "$gpt_pid"
+  kill_tree "$gemini_pid"
   rm -rf "$state_dir"
 }
 trap cleanup EXIT
@@ -104,14 +107,19 @@ bool_input() {
 
 claude_phase="$(state_input "${CLAUDE_PHASE:-}" probing)"
 gpt_phase="$(state_input "${GPT_PHASE:-}" probing)"
+gemini_phase="$(state_input "${GEMINI_PHASE:-}" probing)"
 claude_notified="$(bool_input "${CLAUDE_NOTIFIED:-false}")"
 gpt_notified="$(bool_input "${GPT_NOTIFIED:-false}")"
+gemini_notified="$(bool_input "${GEMINI_NOTIFIED:-false}")"
 claude_model="${CLAUDE_MODEL:-}"
 gpt_model="${GPT_MODEL:-}"
+gemini_model="${GEMINI_MODEL:-}"
 claude_selector="${ANYROUTER_CLAUDE_MODEL:-}"
 gpt_selector="${ANYROUTER_GPT_MODEL:-}"
+gemini_selector="${ANYROUTER_GEMINI_MODEL:-}"
 claude_candidates="$state_dir/claude.models"
 gpt_candidates="$state_dir/gpt.models"
+gemini_candidates="$state_dir/gemini.models"
 
 # select_model FAMILY INHERITED SELECTOR CANDIDATES_FILE
 # 决定本次运行用哪个模型，并把候选列表写进文件供 worker 在 invalid 时换下一个。
@@ -148,7 +156,11 @@ select_model() {
 
 notify_discovery_error() {
   local family="$1" family_cn subject body
-  case "$family" in claude) family_cn='Claude池' ;; *) family_cn='GPT池' ;; esac
+  case "$family" in
+    claude) family_cn='Claude池' ;;
+    gpt) family_cn='GPT池' ;;
+    *) family_cn='Gemini池' ;;
+  esac
   if [ -n "${EMAIL_LOG:-}" ]; then
     mkdir -p "$(dirname "$EMAIL_LOG")"
     printf '%s|config_error\n' "$family" >> "$EMAIL_LOG"
@@ -159,16 +171,19 @@ notify_discovery_error() {
   body="池：$family_cn
 状态：模型发现失败
 Actions：${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-unknown}/actions/runs/${GITHUB_RUN_ID:-unknown}"
-  send_email_safe "$subject" "$body" || printf '[%s] 模型发现失败的通知邮件发送失败\n' "$family_cn" >&2
+  send_notify_safe "$subject" "$body" || printf '[%s] 模型发现失败的通知发送失败\n' "$family_cn" >&2
 }
 
 claude_model_status=0
 gpt_model_status=0
+gemini_model_status=0
 set +e
 claude_model="$(select_model claude "$claude_model" "$claude_selector" "$claude_candidates")"
 claude_model_status=$?
 gpt_model="$(select_model gpt "$gpt_model" "$gpt_selector" "$gpt_candidates")"
 gpt_model_status=$?
+gemini_model="$(select_model gemini "$gemini_model" "$gemini_selector" "$gemini_candidates")"
+gemini_model_status=$?
 set -e
 if [ "$claude_model_status" -ne 0 ]; then
   claude_phase=config_error
@@ -180,9 +195,15 @@ if [ "$gpt_model_status" -ne 0 ]; then
   gpt_notified=false
   notify_discovery_error gpt
 fi
+if [ "$gemini_model_status" -ne 0 ]; then
+  gemini_phase=config_error
+  gemini_notified=false
+  notify_discovery_error gemini
+fi
 
 write_state_file "$claude_state" "$claude_phase" "$claude_model" "$claude_notified" "$chain_id" "$chain_started_epoch"
 write_state_file "$gpt_state" "$gpt_phase" "$gpt_model" "$gpt_notified" "$chain_id" "$chain_started_epoch"
+write_state_file "$gemini_state" "$gemini_phase" "$gemini_model" "$gemini_notified" "$chain_id" "$chain_started_epoch"
 
 pool_worker="${POOL_WORKER_COMMAND:-$SCRIPT_DIR/pool-worker.sh}"
 worker_iterations="${MAX_ITERATIONS:-0}"
@@ -199,32 +220,42 @@ start_pool() {
 
 case "$claude_phase" in config_error|done) ;; *) start_pool claude "$claude_model" "$claude_state" "$claude_candidates" "$claude_selector" & claude_pid=$! ;; esac
 case "$gpt_phase" in config_error|done) ;; *) start_pool gpt "$gpt_model" "$gpt_state" "$gpt_candidates" "$gpt_selector" & gpt_pid=$! ;; esac
+case "$gemini_phase" in config_error|done) ;; *) start_pool gemini "$gemini_model" "$gemini_state" "$gemini_candidates" "$gemini_selector" & gemini_pid=$! ;; esac
 
 claude_exit=0
 gpt_exit=0
+gemini_exit=0
 if [ -n "$claude_pid" ]; then wait "$claude_pid" || claude_exit=$?; claude_pid=''; fi
 if [ -n "$gpt_pid" ]; then wait "$gpt_pid" || gpt_exit=$?; gpt_pid=''; fi
+if [ -n "$gemini_pid" ]; then wait "$gemini_pid" || gemini_exit=$?; gemini_pid=''; fi
 [ "$claude_exit" -eq 0 ] || printf '[Claude池] worker 异常退出，状态码 %s\n' "$claude_exit" >&2
 [ "$gpt_exit" -eq 0 ] || printf '[GPT池] worker 异常退出，状态码 %s\n' "$gpt_exit" >&2
+[ "$gemini_exit" -eq 0 ] || printf '[Gemini池] worker 异常退出，状态码 %s\n' "$gemini_exit" >&2
 
-[ "$once" = false ] || exit $((claude_exit || gpt_exit))
+[ "$once" = false ] || exit $((claude_exit || gpt_exit || gemini_exit))
 
 claude_phase="$(read_state_value "$claude_state" phase 2>/dev/null || printf probing)"
 gpt_phase="$(read_state_value "$gpt_state" phase 2>/dev/null || printf probing)"
+gemini_phase="$(read_state_value "$gemini_state" phase 2>/dev/null || printf probing)"
 claude_model="$(read_state_value "$claude_state" model 2>/dev/null || true)"
 gpt_model="$(read_state_value "$gpt_state" model 2>/dev/null || true)"
+gemini_model="$(read_state_value "$gemini_state" model 2>/dev/null || true)"
 claude_notified="$(read_state_value "$claude_state" notified 2>/dev/null || printf false)"
 gpt_notified="$(read_state_value "$gpt_state" notified 2>/dev/null || printf false)"
+gemini_notified="$(read_state_value "$gemini_state" notified 2>/dev/null || printf false)"
 
-# 两个池都到了终态（配置错误 / 不保活已完成）→ 链结束，不 relay。
-if [[ "$claude_phase" =~ ^(config_error|done)$ ]] && [[ "$gpt_phase" =~ ^(config_error|done)$ ]]; then
-  printf '两个池均已结束（Claude=%s，GPT=%s），链路终止，不再 relay。\n' "$claude_phase" "$gpt_phase"
+# 三个池都到了终态（配置错误 / 不保活已完成）→ 链结束，不 relay。
+if [[ "$claude_phase" =~ ^(config_error|done)$ ]] && [[ "$gpt_phase" =~ ^(config_error|done)$ ]] &&
+[[ "$gemini_phase" =~ ^(config_error|done)$ ]]; then
+  printf '三个池均已结束（Claude=%s，GPT=%s，Gemini=%s），链路终止，不再 relay。\n' \
+    "$claude_phase" "$gpt_phase" "$gemini_phase"
   exit 0
 fi
 
-if ! dispatch_relay "$claude_phase" "$gpt_phase" "$claude_model" "$gpt_model" \
-  "$claude_notified" "$gpt_notified" "$chain_id" "$chain_started_epoch"; then
-  send_email_safe 'Anyrouter relay 失败' \
+if ! dispatch_relay "$claude_phase" "$gpt_phase" "$gemini_phase" \
+  "$claude_model" "$gpt_model" "$gemini_model" \
+  "$claude_notified" "$gpt_notified" "$gemini_notified" "$chain_id" "$chain_started_epoch"; then
+  send_notify_safe 'Anyrouter relay 失败' \
     "下一棒保活没能调度成功。Actions：${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-unknown}/actions/runs/${GITHUB_RUN_ID:-unknown}" || true
   printf '%s\n' 'relay 调度失败；relay body 里没有任何凭据。' >&2
   exit 1
