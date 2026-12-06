@@ -560,6 +560,7 @@ SH
 }
 
 run_model_tests() {
+  run_case "model configuration validates IDs, defaults and independent relay state" python3 "$ROOT_DIR/tests/test_model_config.py"
   run_case "semantic selector 5.5 picks the newest matching tier and rejects misses" test_discover_models_semantic_selector
   run_case "Claude semantic Variable resolves via /models and falls back to opus[1m]" test_claude_semantic_variable_falls_back_to_opus_1m
   run_case "model discovery selects the newest Claude chat model" test_discover_claude_model
@@ -2459,6 +2460,83 @@ test_once_starts_three_pool_workers_in_parallel_without_relay() {
   return "$assertion_status"
 }
 
+test_selected_models_only_run_the_highlighted_models() {
+  setup_dual_pool_fixture || return
+  local output status
+  output="$(PATH="$DUAL_TEST_DIR/bin:$PATH" MODEL_CONFIG_FILE="$ROOT_DIR/models.json" \
+    ANYROUTER_TOKENS='sk-ant-test-only' POOL_WORKER_COMMAND="$DUAL_TEST_DIR/bin/fake-worker" \
+    MAX_DURATION_SEC=5 SKIP_STOP_CHECK=true \
+    bash "$ROOT_DIR/scripts/run-dual-pool.sh" --mode start --once 2>&1)"
+  status=$?
+  [ "$status" -eq 0 ] && assert_eq 3 "$(wc -l < "$DUAL_TEST_DIR/worker.models")" &&
+    grep -q '^claude|claude-fable-5-2$' "$DUAL_TEST_DIR/worker.models" &&
+    grep -q '^gemini|gemini-4-neon$' "$DUAL_TEST_DIR/worker.models" &&
+    grep -q '^gemini|gemini-4-carbon$' "$DUAL_TEST_DIR/worker.models" &&
+    ! grep -q '^gpt|' "$DUAL_TEST_DIR/worker.models" &&
+    [ ! -e "$DUAL_TEST_DIR/unexpected-curl.log" ] &&
+    assert_not_contains "$output" 'sk-ant-test-only'
+  local assertion_status=$?
+  rm -rf "$DUAL_TEST_DIR"
+  return "$assertion_status"
+}
+
+test_selected_model_relay_preserves_the_exact_model_list() {
+  setup_dual_pool_fixture || return
+  local output status relay_state
+  cat > "$DUAL_TEST_DIR/bin/curl" <<'SH'
+#!/usr/bin/env bash
+data=''
+config=''
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --data-binary) data="$2"; shift 2 ;;
+    --config) config="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+printf '%s' "$data" > "$DUAL_TEST_DIR/relay.json"
+cp "$config" "$DUAL_TEST_DIR/github-curl.conf"
+printf 'ANYROUTER_TOKEN=%s ANYROUTER_TOKENS=%s\n' \
+  "${ANYROUTER_TOKEN+x}" "${ANYROUTER_TOKENS+x}" > "$DUAL_TEST_DIR/github-curl.env"
+SH
+  chmod +x "$DUAL_TEST_DIR/bin/curl"
+  output="$(PATH="$DUAL_TEST_DIR/bin:$PATH" MODEL_CONFIG_FILE="$ROOT_DIR/models.json" \
+    ANYROUTER_TOKENS='sk-ant-test-only' GITHUB_TOKEN='github-test-token' \
+    GITHUB_REPOSITORY='owner/repo' GITHUB_REF_NAME='main' GITHUB_RUN_ID=123 \
+    GITHUB_SERVER_URL='https://github.com' GITHUB_API_URL='https://api.github.com' \
+    POOL_WORKER_COMMAND="$DUAL_TEST_DIR/bin/fake-worker" MAX_DURATION_SEC=5 MAX_ITERATIONS=1 SKIP_STOP_CHECK=true \
+    bash "$ROOT_DIR/scripts/run-dual-pool.sh" --mode start 2>&1)"
+  status=$?
+  relay_state="$(cat "$DUAL_TEST_DIR/relay.json" 2>/dev/null || true)"
+  [ "$status" -eq 0 ] && python3 - "$DUAL_TEST_DIR/relay.json" <<'PY'
+import json, pathlib, sys
+
+request = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+inputs = request["inputs"]
+assert inputs["mode"] == "relay"
+assert json.loads(inputs["models"]) == {
+    "claude": ["claude-fable-5-2"],
+    "gpt": [],
+    "gemini": ["gemini-4-neon", "gemini-4-carbon"],
+}
+states = inputs["model_states"]
+assert {state["model"] for state in states} == {
+    "claude-fable-5-2", "gemini-4-neon", "gemini-4-carbon"
+}
+assert all(state["phase"] == "keepalive" and state["notified"] for state in states)
+assert inputs["chain_id"] and inputs["chain_started_epoch"]
+PY
+  status=$?
+  [ "$status" -eq 0 ] && grep -q 'Authorization: Bearer github-test-token' "$DUAL_TEST_DIR/github-curl.conf" &&
+    grep -q '^ANYROUTER_TOKEN= ANYROUTER_TOKENS=$' "$DUAL_TEST_DIR/github-curl.env" &&
+    assert_not_contains "$relay_state" 'sk-ant-test-only' &&
+    assert_not_contains "$output" 'sk-ant-test-only' &&
+    assert_contains "$output" '已为链'
+  local assertion_status=$?
+  rm -rf "$DUAL_TEST_DIR"
+  return "$assertion_status"
+}
+
 test_formal_workers_receive_only_secrets_they_need() {
   setup_dual_pool_fixture || return
   local output status
@@ -2535,11 +2613,10 @@ test_workflows_enforce_stop_and_secret_boundaries() {
     grep -q 'retention-days: 1' "$workflow" &&
     grep -q 'actions/upload-artifact@v4' "$workflow" &&
     grep -q 'https://anyrouter.top/v1' "$workflow" &&
-    grep -q 'ANYROUTER_CLAUDE_MODEL' "$workflow" &&
-    grep -q 'ANYROUTER_GPT_MODEL' "$workflow" &&
-    grep -q 'ANYROUTER_GEMINI_MODEL' "$workflow" &&
-    grep -q 'npm install -g @openai/codex' "$workflow" &&
-    grep -q 'codex --version' "$workflow" &&
+    grep -q 'inputs.models || vars.ANYROUTER_MODELS' "$workflow" &&
+    grep -q 'MODEL_STATES:.*inputs.model_states' "$workflow" &&
+    grep -Fq "contains(env.ANYROUTER_MODELS, 'claude-')" "$workflow" &&
+    grep -Fq "contains(env.ANYROUTER_MODELS, 'gpt-')" "$workflow" &&
     python - "$workflow" <<'PY'
 import pathlib, re, sys
 text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
@@ -2563,6 +2640,10 @@ for flag in ("--ephemeral", "--skip-git-repo-check", "--sandbox", "--model"):
     assert flag in verify_body
 assert "CHAIN_STARTED_EPOCH: ${{ steps.stop-check.outputs.chain_started_epoch }}" in text
 assert "CHAIN_ID: ${{ steps.stop-check.outputs.chain_id }}" in text
+assert "models:" in text and "model_states:" in text
+assert "inputs.models || vars.ANYROUTER_MODELS" in text
+assert "contains(env.ANYROUTER_MODELS, 'claude-')" in text
+assert "contains(env.ANYROUTER_MODELS, 'gpt-')" in text
 assert re.search(r"^ {10}PROBE_MIN_SEC:", text, re.M)
 assert re.search(r"^ {10}PROBE_MAX_SEC:", text, re.M)
 PY
@@ -2639,11 +2720,12 @@ test_once_and_legacy_workflows_use_new_entrypoints() {
   local once="$ROOT_DIR/.github/workflows/keepalive-once.yml"
   grep -q 'https://anyrouter.top/v1' "$once" &&
     grep -q 'run-dual-pool.sh.*--once' "$once" &&
-    grep -q 'ANYROUTER_CLAUDE_MODEL' "$once" &&
-    grep -q 'ANYROUTER_GPT_MODEL' "$once" &&
-    grep -q 'ANYROUTER_GEMINI_MODEL' "$once" &&
+    grep -q 'inputs.models || vars.ANYROUTER_MODELS' "$once" &&
+    grep -q 'MODEL_CONFIG_FILE:' "$once" &&
+    grep -q 'description:.*model list' "$once" &&
+    grep -Fq "contains(env.ANYROUTER_MODELS, 'claude-')" "$once" &&
     grep -q 'npm install -g @openai/codex' "$once" &&
-    grep -q 'codex --version' "$once" &&
+    grep -Fq "if: contains(env.ANYROUTER_MODELS, 'gpt-')" "$once" &&
     python - "$once" <<'PY'
 import pathlib, sys
 text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
@@ -2693,13 +2775,14 @@ PY
 
 test_readme_and_env_describe_dual_pool_controls() {
   grep -q 'ANYROUTER_BASE_URL="https://anyrouter.top/v1"' "$ROOT_DIR/.env.example" &&
-    grep -q 'ANYROUTER_CLAUDE_MODEL' "$ROOT_DIR/.env.example" &&
-    grep -q 'ANYROUTER_GPT_MODEL' "$ROOT_DIR/.env.example" &&
-    grep -q 'ANYROUTER_GEMINI_MODEL' "$ROOT_DIR/.env.example" &&
+    grep -q 'ANYROUTER_MODELS' "$ROOT_DIR/.env.example" &&
+    grep -q 'claude-fable-5-2' "$ROOT_DIR/models.json" &&
+    grep -q 'gemini-4-neon' "$ROOT_DIR/models.json" &&
+    grep -q 'gemini-4-carbon' "$ROOT_DIR/models.json" &&
+    ! grep -q 'claude-opus\|gpt-' "$ROOT_DIR/models.json" &&
     grep -q 'ANYROUTER_KEEPALIVE_SEC' "$ROOT_DIR/.env.example" &&
     grep -q 'TG_BOT_TOKEN' "$ROOT_DIR/.env.example" &&
     grep -q 'TG_CHAT_ID' "$ROOT_DIR/.env.example" &&
-    grep -Fq 'opus[1m]' "$ROOT_DIR/.env.example" &&
     grep -q '2 秒' "$ROOT_DIR/README.md" &&
     grep -q 'ANYROUTER_PROBE_MIN_SEC' "$ROOT_DIR/README.md" &&
     grep -q 'ANYROUTER_KEEPALIVE_SEC' "$ROOT_DIR/README.md" &&
@@ -2708,16 +2791,12 @@ test_readme_and_env_describe_dual_pool_controls() {
     grep -q 'Cancel' "$ROOT_DIR/README.md" &&
     grep -q '次日' "$ROOT_DIR/README.md" &&
     grep -q 'Variables' "$ROOT_DIR/README.md" &&
-    grep -q 'Claude Code CLI' "$ROOT_DIR/README.md" &&
-    grep -q 'Codex CLI' "$ROOT_DIR/README.md" &&
-    grep -q 'Responses' "$ROOT_DIR/README.md" &&
     grep -q 'Gemini' "$ROOT_DIR/README.md" &&
     grep -q 'Telegram' "$ROOT_DIR/README.md" &&
-    grep -Fq 'opus[1m]' "$ROOT_DIR/README.md" &&
-    grep -Fq 'ANTHROPIC_DEFAULT_OPUS_MODEL' "$ROOT_DIR/README.md" &&
+    grep -q 'claude-fable-5-2' "$ROOT_DIR/README.md" &&
+    grep -q 'models.json' "$ROOT_DIR/README.md" &&
     grep -q 'CLI退出码' "$ROOT_DIR/README.md" &&
     grep -q 'model_or_protocol_error' "$ROOT_DIR/README.md" &&
-    grep -q '假.*codex' "$ROOT_DIR/README.md" &&
     grep -q '无法自动感知.*本地.*mode=stop' "$ROOT_DIR/README.md"
 }
 
@@ -2745,7 +2824,9 @@ run_relay_tests() {
   run_case "stopped relay exits before workers and token use" test_stopped_relay_exits_before_workers_or_token_use
   run_case "relay rejects a missing or invalid chain epoch" test_relay_requires_a_valid_inherited_epoch
   run_case "start precheck outputs are reused by the formal run step" test_start_precheck_outputs_are_reused_by_the_run_step
-  run_case "once mode starts all three pool workers concurrently and never relays" test_once_starts_three_pool_workers_in_parallel_without_relay
+  run_case "legacy mode starts all three default pools in parallel and never relays" test_once_starts_three_pool_workers_in_parallel_without_relay
+  run_case "model list runs only the highlighted Claude and Gemini models" test_selected_models_only_run_the_highlighted_models
+  run_case "model relay preserves selection and safe per-model state" test_selected_model_relay_preserves_the_exact_model_list
   run_case "coordinator force-kills all ignored worker trees and removes state" test_coordinator_force_kills_both_worker_trees_and_state_dir
   run_case "pool workers receive only the single Anyrouter token plus notification credentials" test_formal_workers_receive_only_secrets_they_need
   run_case "three config_error pools finish instead of relaying forever" test_three_config_errors_end_without_relay

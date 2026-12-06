@@ -1,14 +1,14 @@
 # Checkalive
 
-本项目面向 GitHub Actions, 使用一个 key 同时维护 Claude 池、GPT 池和 Gemini 池. 三路分别使用 Anthropic Messages、OpenAI Responses 和 Gemini v1beta generateContent 协议, 各自计时、重试、通知和保存阶段.
+本项目通过 GitHub Actions 用一个 AnyRouter Key 测试指定的 Claude、GPT 和 Gemini 模型. 每个模型单独计时、重试、通知和保存接力状态.
 
 ## 它会做什么
 
-1. 每天 UTC 18:00（北京时间/新加坡时间次日 02:00）启动；也可以在 Actions 页面手动运行 `start`。
-2. Claude、GPT 和 Gemini 每次请求完成后等待 2 秒再探测. `ANYROUTER_PROBE_MIN_SEC` 和 `ANYROUTER_PROBE_MAX_SEC` 可设置等待范围.
-3. 某个池成功后发 Telegram 或 QQ 邮件提醒"可以使用"，然后按 `ANYROUTER_KEEPALIVE_SEC` 决定：
+1. 每天 UTC 18:00（北京时间/新加坡时间次日 02:00）启动；也可以在 Actions 手动启动或用 Once 单次测试。
+2. 清单中每个模型独立测试，请求完成后等待 2 秒再探测. `ANYROUTER_PROBE_MIN_SEC` 和 `ANYROUTER_PROBE_MAX_SEC` 可设置等待范围.
+3. 某个模型成功后发 Telegram 或 QQ 邮件提醒"可以使用"，然后按 `ANYROUTER_KEEPALIVE_SEC` 决定：
    - 留空时工作流默认每次等待 2 秒保活.
-   - `0`：不保活，该池发完通知就结束；三池都结束后整条链停止，不再 relay；
+   - `0`：不保活，该模型发完通知就结束；全部所选模型结束后停止 relay；
    - `N` 或 `A-B`：固定 N 秒，或 A 到 B 秒随机。
 4. 保活持续到你手动停止；约 4 小时 50 分钟时自动 relay 下一棒，避免 GitHub Actions 的单次时长上限。
 5. relay 只传阶段、模型名、通知标记和链路时间，不传 key、邮箱或 SMTP 授权码。
@@ -24,34 +24,22 @@
 | `TG_CHAT_ID` | Secret | Telegram 通知接收会话的 chat id |
 | `QQ_EMAIL` | Secret | 可选，接收成功和配置错误提醒 |
 | `QQ_SMTP_AUTH_CODE` | Secret | 可选，QQ 邮箱 SMTP 授权码，不是登录密码 |
-| `ANYROUTER_CLAUDE_MODEL` | Variable | 可选；留空使用 `opus[1m]`；支持语义写法，见下 |
-| `ANYROUTER_GPT_MODEL` | Variable | 可选；留空自动选最新 GPT 文本模型；支持语义写法 |
-| `ANYROUTER_GEMINI_MODEL` | Variable | 可选；留空自动选最新 Gemini；支持语义写法 |
+| `ANYROUTER_MODELS` | Variable | 可选 JSON 清单，可分别列出要探测的模型；未设置时读取仓库里的 `models.json` |
 | `ANYROUTER_KEEPALIVE_SEC` | Variable | 可选；保活间隔，见上 |
 
-模型名要放在 **Variables** 而不是 Secrets：Secret 的值会在日志里被打码成 `***`，比如写 `5.5` 会让 `gpt-5.5` 在日志里显示成 `gpt-***`。
+默认清单只选择图片标亮的三个模型：Claude Fable 5.2、Gemini 4 Neon 和 Gemini 4 Carbon. GPT 清单为空, 因此不安装或运行 Codex CLI.
 
-### 模型选择器（语义选模）
+`ANYROUTER_MODELS` 使用完整模型 ID, 每种协议后跟模型数组. 要更改默认选择, 编辑仓库根目录的 `models.json`, 或在仓库 Variables 中新增 `ANYROUTER_MODELS`, 值如：
 
-| 写法 | 效果 |
-| --- | --- |
-| 留空 | Claude 用 `opus[1m]`；GPT 从 `/models` 选最新；Gemini 选最新 Gemini |
-| `5.5` | 从 `/models` 找 id 里含 `5.5`（`5-5`、`5.5`、`55` 都算）的模型，Claude 优先 fable > opus > sonnet > haiku，同级取日期最新 |
-| `sonnet 5.5` | 多个关键词须全部命中，例如只要 sonnet 的 5.5 |
-| `fable51` / `fable 5.1` | 只要 fable 5.1；`fable5` 则取 fable 5.x 里最新的 |
-| `claude-opus-5-5-20260301` / `gpt-5.5` | 完整 id，原样使用，不请求 `/models` |
-| `opus[1m]` | Claude Code CLI 别名，原样传给 CLI |
+```json
+{"claude":["claude-fable-5-2"],"gpt":[],"gemini":["gemini-4-neon","gemini-4-carbon"]}
+```
 
-语义写法匹配不到时：Claude 池退回 `opus[1m]` 并在日志中警告；GPT 池和 Gemini 池进入配置错误并发通知。
+在 `Anyrouter Keepalive` 或 `Anyrouter Keepalive (Once)` 的 Run workflow 页面也可填写 `models` JSON, 只覆盖这一次运行. 手动选中新清单时对应模型都会重新探测. 自动 relay 会沿用开始时的清单, 分别继承每个模型的阶段; 加入、移除或重命名模型后应从 start 重新开始.
 
 ### Claude 的 1M 上下文
 
-Anyrouter 的 Claude 通道要求 1M 上下文。脚本拿到完整 id（如 `claude-opus-5-5`）时，会自动：
-
-- 按 id 判断档位（fable / opus / sonnet / haiku），设置 `ANTHROPIC_DEFAULT_OPUS_MODEL=claude-opus-5-5[1M]` 这类环境变量；
-- 以 `--model opus[1m]` 调用 Claude Code CLI，让 CLI 走 1M 分支。
-
-所以 Variable 里不需要自己写 `[1m]`。调用前会清掉运行环境里已有的 `ANTHROPIC_DEFAULT_*_MODEL`，避免被外部配置覆盖。
+Claude 模型使用所填 ID 原样发起测试, Gemini 每个 ID 通过 Gemini v1beta `generateContent` 接口单独探测.
 
 默认地址是 `https://anyrouter.top/v1`，手动输入 `base_url` 时会去掉多余末尾斜杠。
 
@@ -75,8 +63,8 @@ GitHub Actions 无法自动感知你是否已经在本地开始使用 Anyrouter�
 
 | 工作流 | 用途 |
 | --- | --- |
-| `Anyrouter Keepalive` | 定时三池探测、保活、relay、`mode=stop` |
-| `Anyrouter Keepalive (Once)` | 每池手动请求一次，不 relay，适合短测 |
+| `Anyrouter Keepalive` | 定时探测所选模型、保活、relay、`mode=stop` |
+| `Anyrouter Keepalive (Once)` | 对所选模型各请求一次, 不 relay, 适合短测 |
 
 旧的 legacy 入口（`keepalive.sh`、`run-all.sh`、`monitor-recovery`）已删除。
 

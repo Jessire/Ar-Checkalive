@@ -7,6 +7,10 @@ on:
         description: "Optional API base URL"
         required: false
         default: "https://anyrouter.top/v1"
+      models:
+        description: "Optional JSON model list, grouped by protocol"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -23,15 +27,27 @@ jobs:
         run: |
           bash -n scripts/*.sh scripts/lib/*.sh scripts/adapters/*.sh tests/run-tests.sh
           bash tests/run-tests.sh
+      - name: Prepare selected model list
+        id: model-list
+        env:
+          ANYROUTER_MODELS: ${{ inputs.models || vars.ANYROUTER_MODELS }}
+          MODEL_CONFIG_FILE: ${{ github.workspace }}/models.json
+        run: |
+          models="$(python3 scripts/lib/model-config.py validate)"
+          printf 'models=%s\n' "$models" >> "$GITHUB_OUTPUT"
       - name: Install Claude Code CLI
+        if: contains(steps.model-list.outputs.models, 'claude-')
         run: |
           curl -fsSL https://claude.ai/install.sh | bash
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Verify Claude CLI
+        if: contains(steps.model-list.outputs.models, 'claude-')
         run: claude --version
       - name: Install Codex CLI
+        if: contains(steps.model-list.outputs.models, 'gpt-')
         run: npm install -g @openai/codex
       - name: Verify Codex exec capabilities
+        if: contains(steps.model-list.outputs.models, 'gpt-')
         run: |
           codex --version
           codex_help="$(codex exec --help)"
@@ -41,17 +57,16 @@ jobs:
               exit 1
             }
           done
-      - name: Run one request per pool
+      - name: Run one request per selected model
         env:
+          ANYROUTER_MODELS: ${{ inputs.models || vars.ANYROUTER_MODELS }}
+          MODEL_CONFIG_FILE: ${{ github.workspace }}/models.json
           ANYROUTER_TOKENS: ${{ secrets.ANYROUTER_TOKENS }}
           QQ_EMAIL: ${{ secrets.QQ_EMAIL }}
           QQ_SMTP_AUTH_CODE: ${{ secrets.QQ_SMTP_AUTH_CODE }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           ANYROUTER_BASE_URL: ${{ inputs.base_url || 'https://anyrouter.top/v1' }}
-          ANYROUTER_CLAUDE_MODEL: ${{ vars.ANYROUTER_CLAUDE_MODEL }}
-          ANYROUTER_GPT_MODEL: ${{ vars.ANYROUTER_GPT_MODEL }}
-          ANYROUTER_GEMINI_MODEL: ${{ vars.ANYROUTER_GEMINI_MODEL }}
           KEEPALIVE_SEC: ${{ vars.ANYROUTER_KEEPALIVE_SEC || '2' }}
           MAX_DURATION_SEC: 60
         run: bash scripts/run-dual-pool.sh --mode start --once

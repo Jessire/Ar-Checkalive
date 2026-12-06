@@ -15,30 +15,14 @@ on:
         description: "Optional API base URL"
         required: false
         default: "https://anyrouter.top/v1"
-      claude_phase:
+      models:
+        description: "Optional JSON model list, grouped by protocol"
         required: false
-        default: probing
-      gpt_phase:
+        default: ""
+      model_states:
+        description: "Relay state. Leave blank when starting a new check"
         required: false
-        default: probing
-      gemini_phase:
-        required: false
-        default: probing
-      claude_model:
-        required: false
-      gpt_model:
-        required: false
-      gemini_model:
-        required: false
-      claude_notified:
-        required: false
-        default: "false"
-      gpt_notified:
-        required: false
-        default: "false"
-      gemini_notified:
-        required: false
-        default: "false"
+        default: ""
       chain_id:
         required: false
       chain_started_epoch:
@@ -82,19 +66,7 @@ jobs:
       cancel-in-progress: false
     env:
       ANYROUTER_BASE_URL: ${{ inputs.base_url || 'https://anyrouter.top/v1' }}
-      ANYROUTER_CLAUDE_MODEL: ${{ vars.ANYROUTER_CLAUDE_MODEL }}
-      ANYROUTER_GPT_MODEL: ${{ vars.ANYROUTER_GPT_MODEL }}
-      ANYROUTER_GEMINI_MODEL: ${{ vars.ANYROUTER_GEMINI_MODEL }}
       KEEPALIVE_SEC: ${{ vars.ANYROUTER_KEEPALIVE_SEC || '2' }}
-      CLAUDE_PHASE: ${{ inputs.claude_phase }}
-      GPT_PHASE: ${{ inputs.gpt_phase }}
-      GEMINI_PHASE: ${{ inputs.gemini_phase }}
-      CLAUDE_MODEL: ${{ inputs.claude_model }}
-      GPT_MODEL: ${{ inputs.gpt_model }}
-      GEMINI_MODEL: ${{ inputs.gemini_model }}
-      CLAUDE_NOTIFIED: ${{ inputs.claude_notified }}
-      GPT_NOTIFIED: ${{ inputs.gpt_notified }}
-      GEMINI_NOTIFIED: ${{ inputs.gemini_notified }}
       CHAIN_ID: ${{ inputs.chain_id }}
       CHAIN_STARTED_EPOCH: ${{ inputs.chain_started_epoch }}
     steps:
@@ -102,6 +74,15 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Prepare selected model list
+        id: model-list
+        if: inputs.mode != 'stop'
+        env:
+          ANYROUTER_MODELS: ${{ inputs.models || vars.ANYROUTER_MODELS }}
+          MODEL_CONFIG_FILE: ${{ github.workspace }}/models.json
+        run: |
+          models="$(python3 scripts/lib/model-config.py validate)"
+          printf 'models=%s\n' "$models" >> "$GITHUB_OUTPUT"
       - name: Check stop marker before installing Claude
         id: stop-check
         env:
@@ -120,18 +101,18 @@ jobs:
             CHAIN_STARTED_EPOCH="$(date +%s)" bash scripts/run-dual-pool.sh --mode start --check-stop
           fi
       - name: Install Claude Code CLI
-        if: steps.stop-check.outputs.should_run == 'true'
+        if: steps.stop-check.outputs.should_run == 'true' && contains(steps.model-list.outputs.models, 'claude-')
         run: |
           curl -fsSL https://claude.ai/install.sh | bash
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Verify Claude CLI
-        if: steps.stop-check.outputs.should_run == 'true'
+        if: steps.stop-check.outputs.should_run == 'true' && contains(steps.model-list.outputs.models, 'claude-')
         run: claude --version
       - name: Install Codex CLI
-        if: steps.stop-check.outputs.should_run == 'true'
+        if: steps.stop-check.outputs.should_run == 'true' && contains(steps.model-list.outputs.models, 'gpt-')
         run: npm install -g @openai/codex
       - name: Verify Codex exec capabilities
-        if: steps.stop-check.outputs.should_run == 'true'
+        if: steps.stop-check.outputs.should_run == 'true' && contains(steps.model-list.outputs.models, 'gpt-')
         run: |
           codex --version
           codex_help="$(codex exec --help)"
@@ -145,6 +126,9 @@ jobs:
         if: steps.stop-check.outputs.should_run == 'true'
         env:
           MODE: ${{ inputs.mode || 'start' }}
+          ANYROUTER_MODELS: ${{ inputs.models || vars.ANYROUTER_MODELS }}
+          MODEL_CONFIG_FILE: ${{ github.workspace }}/models.json
+          MODEL_STATES: ${{ inputs.model_states }}
           ANYROUTER_TOKENS: ${{ secrets.ANYROUTER_TOKENS }}
           QQ_EMAIL: ${{ secrets.QQ_EMAIL }}
           QQ_SMTP_AUTH_CODE: ${{ secrets.QQ_SMTP_AUTH_CODE }}

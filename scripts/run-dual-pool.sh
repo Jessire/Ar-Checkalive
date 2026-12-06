@@ -78,6 +78,12 @@ base_url="$(normalize_base_url "${ANYROUTER_BASE_URL:-${BASE_URL:-$DEFAULT_BASE_
 max_duration="${MAX_DURATION_SEC:-17400}"
 [[ "$max_duration" =~ ^[1-9][0-9]*$ ]] || { printf 'Invalid MAX_DURATION_SEC\n' >&2; exit 2; }
 
+if [ -n "${ANYROUTER_MODELS:-}${MODEL_CONFIG_FILE:-}" ]; then
+  source "$SCRIPT_DIR/lib/selected-models.sh"
+  run_selected_models
+  exit $?
+fi
+
 state_dir="$(mktemp -d)"
 claude_state="$state_dir/claude.state"
 gpt_state="$state_dir/gpt.state"

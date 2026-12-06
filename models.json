@@ -1,0 +1,5 @@
+{
+  "claude": ["claude-fable-5-2"],
+  "gpt": [],
+  "gemini": ["gemini-4-neon", "gemini-4-carbon"]
+}
